@@ -379,6 +379,7 @@ The installer also runs `loginctl enable-linger`, and orders the unit after `use
 Useful commands:
 
 ```bash
+sudo systemctl restart oi-speaker@$USER
 sudo systemctl status oi-speaker@$USER
 sudo systemctl stop oi-speaker@$USER
 journalctl -u oi-speaker@$USER -f

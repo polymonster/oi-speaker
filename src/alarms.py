@@ -28,8 +28,11 @@ class AlarmClock:
     """The saved alarms and the timer sound, and a thread that calls `on_fire(alarm)` at the start
     of each minute an enabled alarm is due. A one-off alarm (no days) turns itself off once fired."""
 
-    def __init__(self, on_fire, log=print, path: Path = ALARMS_PATH):
+    def __init__(self, on_fire, log=print, path: Path = ALARMS_PATH, on_sleep=None, on_wake=None):
         self._on_fire = on_fire
+        # the sleep schedule: called at its start and end times, and at start up inside the window
+        self._on_sleep = on_sleep
+        self._on_wake = on_wake
         self._log = log
         self._path = path
         self._lock = threading.Lock()
@@ -91,12 +94,17 @@ class AlarmClock:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
+        # started inside the sleep window (a restart overnight): go back to sleep. otherwise the
+        # schedule only acts at its edges, so waking it by hand at 2am isn't undone a minute later
+        if self._on_sleep and in_sleep_window(self.data()["sleep"], datetime.now()):
+            self._on_sleep()
         while True:
             now = datetime.now()
             minute = now.strftime("%Y-%m-%d %H:%M")
             # once a minute, so a save landing mid-minute can't fire the same alarm twice
             if minute != self._last_minute:
                 self._last_minute = minute
+                self._sleep_edges(now)
                 for alarm in self._due(now):
                     self._log(f"alarm fired: {describe(alarm)}")
                     try:
@@ -106,6 +114,20 @@ class AlarmClock:
             # sleep to just past the next minute, or until the list changes
             self._changed.wait(timeout=60.05 - now.second - now.microsecond / 1e6)
             self._changed.clear()
+
+    def _sleep_edges(self, now: datetime):
+        with self._lock:
+            sleep = dict(self._data["sleep"])
+        if not sleep["enabled"] or sleep["start"] == sleep["end"]:
+            return
+        hhmm = now.strftime("%H:%M")
+        try:
+            if hhmm == sleep["start"] and self._on_sleep:
+                self._on_sleep()
+            elif hhmm == sleep["end"] and self._on_wake:
+                self._on_wake()
+        except Exception as e:
+            self._log(f"sleep schedule error: {e}")
 
     def _due(self, now: datetime) -> list[dict]:
         hhmm = now.strftime("%H:%M")
@@ -177,9 +199,28 @@ def normalise_alarm(alarm: dict) -> dict:
     }
 
 
+def normalise_sleep(sleep: dict | None) -> dict:
+    sleep = sleep or {}
+    return {
+        "enabled": bool(sleep.get("enabled", False)),
+        "start": parse_time(str(sleep.get("start", ""))) or "23:00",
+        "end": parse_time(str(sleep.get("end", ""))) or "07:00",
+    }
+
+
+def in_sleep_window(sleep: dict, now: datetime) -> bool:
+    """Whether `now` falls between the schedule's start and end, across midnight or not."""
+    if not sleep["enabled"] or sleep["start"] == sleep["end"]:
+        return False
+    hhmm = now.strftime("%H:%M")
+    start, end = sleep["start"], sleep["end"]
+    return start <= hhmm < end if start < end else hhmm >= start or hhmm < end
+
+
 def normalise(data: dict) -> dict:
     return {
         "timer_sound": _pick_sound(data.get("timer_sound")),
+        "sleep": normalise_sleep(data.get("sleep")),
         "alarms": sorted((normalise_alarm(a) for a in data.get("alarms", [])), key=lambda a: a["time"]),
     }
 

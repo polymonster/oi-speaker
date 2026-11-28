@@ -16,6 +16,20 @@
   body { font-family: 'Cousine', monospace; background: #111; color: #eee; padding: 0 16px; display: flex; flex-direction: column; font-size: 18px; }
   h1 { color: #eee; font-size: 1.2em; margin: 16px 0 2px; }
   #host-ip { color: #333; font-size: 0.9em; margin-bottom: 12px; }
+
+  /* header controls */
+  #controls { display: none; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  #controls.on { display: flex; }
+  #controls button { background: none; border: 1px solid #333; color: #888; padding: 6px 12px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.85em; }
+  #controls button:hover { border-color: #555; color: #eee; }
+  #ctl-mute.on { border-color: #fa7; color: #fa7; }
+  #ctl-sleep.on { border-color: #7af; color: #7af; }
+  #ctl-volume { flex: 1; min-width: 100px; max-width: 260px; accent-color: #afa; cursor: pointer; }
+  #ctl-volume.muted { accent-color: #555; }
+  #ctl-vol-val { color: #555; font-size: 0.85em; min-width: 3.2em; }
+  #now-playing { color: #555; font-size: 0.85em; margin-bottom: 12px; min-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #now-playing b { color: #afa; font-weight: normal; }
+  #now-playing.asleep b { color: #7af; }
   /* wrap — six single-word buttons overflow a phone viewport, and body is overflow:hidden so
      anything past the right edge is clipped with no way to scroll to it */
   nav { display: flex; flex-wrap: wrap; gap: 6px 4px; margin-bottom: 12px; border-bottom: 1px solid #222; padding-bottom: 10px; }
@@ -170,9 +184,17 @@
 <body>
 <h1 id="greeting">oi-speaker</h1>
 <div id="host-ip"></div>
+<div id="controls">
+  <button onclick="ctlStop()">stop</button>
+  <button id="ctl-mute" onclick="ctlMute()">mute</button>
+  <input type="range" id="ctl-volume" min="0" max="100" aria-label="volume">
+  <span id="ctl-vol-val"></span>
+  <button id="ctl-sleep" onclick="ctlSleep()">sleep</button>
+</div>
+<div id="now-playing"></div>
 <nav>
   <button class="active" onclick="show('chat', this)">chat</button>
-  <button onclick="show('alarms', this)">alarms</button>
+  <button onclick="show('alarms', this)">time</button>
   <button onclick="show('settings', this)">settings</button>
   <button onclick="show('console', this)">console</button>
   <button onclick="show('speakers', this)">speakers</button>
@@ -233,6 +255,20 @@
   <div class="setting">
     <label>timer sound</label>
     <div class="sound-row" id="timer-sound-row"></div>
+  </div>
+  <div class="section-header">sleep</div>
+  <div class="alarm-card" id="sleep-card">
+    <div class="alarm-top">
+      <input type="checkbox" class="alarm-toggle" id="sleep-enabled" aria-label="sleep schedule on">
+      <span style="color:#666;font-size:0.85em;">sleep at</span>
+      <input type="time" class="alarm-time" id="sleep-start">
+      <span style="color:#666;font-size:0.85em;">wake at</span>
+      <input type="time" class="alarm-time" id="sleep-end">
+    </div>
+    <div style="color:#555;font-size:0.8em;margin-top:10px;line-height:1.5;">
+      asleep, the speaker stops playing and stops listening for the wake word. the web page still
+      works. it wakes at the end time, from the sleep button above, or when an alarm or timer goes off.
+    </div>
   </div>
   <div id="alarms-feedback"></div>
 </section>
@@ -350,7 +386,7 @@ function saveAlarms() {
       const res = await fetch('/alarms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ timer_sound: alarmData.timer_sound, alarms: alarmData.alarms })
+        body: JSON.stringify({ timer_sound: alarmData.timer_sound, alarms: alarmData.alarms, sleep: alarmData.sleep })
       });
       if (!res.ok) throw new Error(res.status);
       feedback.textContent = 'saved';
@@ -492,6 +528,22 @@ function renderAlarms() {
   const timerRow = document.getElementById('timer-sound-row');
   timerRow.innerHTML = '';
   soundPicker(timerRow, alarmData.timer_sound, v => { alarmData.timer_sound = v; saveAlarms(); });
+  renderSleep();
+}
+
+function renderSleep() {
+  const sleep = alarmData.sleep || (alarmData.sleep = { enabled: false, start: '23:00', end: '07:00' });
+  const card = document.getElementById('sleep-card');
+  const enabled = document.getElementById('sleep-enabled');
+  const start = document.getElementById('sleep-start');
+  const end = document.getElementById('sleep-end');
+  enabled.checked = sleep.enabled;
+  start.value = sleep.start;
+  end.value = sleep.end;
+  card.classList.toggle('off', !sleep.enabled);
+  enabled.onchange = () => { sleep.enabled = enabled.checked; card.classList.toggle('off', !sleep.enabled); saveAlarms(); };
+  start.onchange = () => { if (start.value) { sleep.start = start.value; saveAlarms(); } };
+  end.onchange = () => { if (end.value) { sleep.end = end.value; saveAlarms(); } };
 }
 
 function addAlarm() {
@@ -1433,6 +1485,98 @@ async function syncSystem() {
   } catch {}
 }
 
+// header controls
+let ctlVolumeHeld = 0;  // until when the poll leaves the slider alone, so it doesn't jump under a drag
+let ctlVolumeSend = null;
+let ctlState = {};
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function renderControls(d) {
+  ctlState = d;
+  const bar = document.getElementById('controls');
+  bar.classList.toggle('on', !!d.speaker);
+  if (!d.speaker) return;
+  const slider = document.getElementById('ctl-volume');
+  const hasVolume = d.volume != null;
+  slider.style.display = hasVolume ? '' : 'none';
+  document.getElementById('ctl-mute').style.display = hasVolume ? '' : 'none';
+  if (hasVolume && Date.now() > ctlVolumeHeld) slider.value = d.volume;
+  slider.classList.toggle('muted', !!d.muted);
+  document.getElementById('ctl-vol-val').textContent = hasVolume ? (d.muted ? 'muted' : `${slider.value}%`) : '';
+  const mute = document.getElementById('ctl-mute');
+  mute.classList.toggle('on', !!d.muted);
+  mute.textContent = d.muted ? 'unmute' : 'mute';
+  const sleep = document.getElementById('ctl-sleep');
+  sleep.classList.toggle('on', !!d.asleep);
+  sleep.textContent = d.asleep ? 'wake' : 'sleep';
+
+  const np = document.getElementById('now-playing');
+  np.classList.toggle('asleep', !!d.asleep);
+  np.replaceChildren();
+  const b = document.createElement('b');
+  if (d.asleep) {
+    b.textContent = 'asleep';
+    np.append(b);
+  } else if (d.now_playing) {
+    const p = d.now_playing;
+    b.textContent = [p.artist, p.title].filter(Boolean).join(' - ') || 'playing';
+    np.append(b);
+    const extra = [];
+    if (p.position != null) extra.push(p.duration ? `${fmtTime(p.position)} / ${fmtTime(p.duration)}` : fmtTime(p.position));
+    if (p.queue) extra.push(p.queue);
+    if (p.paused) extra.push('paused');
+    if (extra.length) np.append('  ' + extra.join(' · '));
+  } else {
+    np.textContent = 'nothing playing';
+  }
+  np.title = np.textContent;
+}
+
+async function syncControls() {
+  try {
+    const res = await fetch('/controls');
+    if (!res.ok) return;  // an older server without the endpoint keeps no controls
+    renderControls(await res.json());
+  } catch {}
+}
+
+async function postJson(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return res.ok ? res.json() : null;
+}
+
+async function ctlStop() {
+  await fetch('/stop', { method: 'POST' });
+  syncControls();
+}
+
+async function ctlMute() {
+  const r = await postJson('/volume', { muted: !ctlState.muted });
+  if (r) renderControls({ ...ctlState, ...r });
+}
+
+async function ctlSleep() {
+  const r = await postJson('/sleep', { asleep: !ctlState.asleep });
+  if (r) renderControls({ ...ctlState, ...r, now_playing: r.asleep ? null : ctlState.now_playing });
+}
+
+document.getElementById('ctl-volume').addEventListener('input', e => {
+  ctlVolumeHeld = Date.now() + 1500;
+  document.getElementById('ctl-vol-val').textContent = `${e.target.value}%`;
+  // at most one request in flight per 150ms of dragging, and always the last value
+  clearTimeout(ctlVolumeSend);
+  ctlVolumeSend = setTimeout(async () => {
+    const level = Number(e.target.value);
+    // dragging up unmutes, as on a phone
+    const r = await postJson('/volume', level > 0 && ctlState.muted ? { level, muted: false } : { level });
+    if (r) ctlState = { ...ctlState, ...r };
+  }, 150);
+});
+
 // status + history polling
 async function updateStatus() {
   try {
@@ -1449,6 +1593,7 @@ async function updateStatus() {
   await syncConsole();
   await syncSpeakers();
   await syncSystem();
+  await syncControls();
 }
 setInterval(updateStatus, 2000);
 updateStatus();

@@ -77,7 +77,7 @@ PLAY_HISTORY_PATH = HISTORY_DIR / "plays.jsonl"
 HISTORY_LOAD_LIMIT = 30  # messages loaded into context on startup
 API_HISTORY_LIMIT = 20  # api-format messages kept in the rolling context window
 MAX_TOOL_ROUNDS = 8  # backstop on the agent loop so no stop_reason can spin it forever
-TERMINAL_TOOLS = ("play_url", "play_library", "skip", "stop", "follow_on")  # tools that end the turn once they succeed
+TERMINAL_TOOLS = ("play_url", "play_library", "skip", "stop", "follow_on", "sleep")  # tools that end the turn once they succeed
 LLM_MAX_TOKENS = 4096  # thinking shares this budget, so it needs more room than the reply
 WEB_SEARCH_RESULTS = 5  # results returned by the local web_search fallback
 VOLUME_STEPS = 16  # notches from silent to full for change_volume, as on iOS
@@ -345,6 +345,11 @@ TOOLS = [
         }
     },
     {
+        "name": "sleep",
+        "description": "Put the speaker to sleep for the night, when the user says goodnight or asks you to go to sleep. Stops anything playing and stops listening for the wake word, so you can't be woken by voice: it wakes from the web page, when the sleep schedule ends, or when an alarm or timer goes off. Say a short goodnight in the same reply, before the call.",
+        "input_schema": {"type": "object", "properties": {}}
+    },
+    {
         "name": "follow_on",
         "description": "Keep the microphone open for the user's reply. Call this only when your spoken response ended in a genuine question that you need answered to continue. Do not call it after a statement, a confirmation, or once you have finished the task.",
         "input_schema": {"type": "object", "properties": {}}
@@ -548,6 +553,8 @@ class _Alarms:
         self._allowed.set()
 
     def ring(self, name: str, sound: str, announce: str | None = None, snooze: bool = True):
+        # the wake word is how a ring is stopped, so anything that rings has to wake the speaker
+        wake_up(f"{name} ringing")
         player = mpv.MPV(vid=False, terminal=False, audio_channels="mono" if _mono_output else "auto-safe")
         ring = _Ring(sound, announce, snooze, threading.Event(), player)
         with self._lock:
@@ -803,6 +810,11 @@ _perf_timer = _PerfTimer()
 _timers = _Timers()
 _alarms = _Alarms()
 _clock: alarms.AlarmClock | None = None  # the saved clock alarms, built in start()
+
+# sleep: no wake word listening (the bulk of the idle cpu), mic closed, ring off. the web ui keeps
+# running. set by the web ui, the sleep tool or the schedule; cleared the same ways or by an alarm
+_asleep = threading.Event()
+_woken = threading.Event()  # what the sleeping loop waits on
 _library: library.Library | None = None  # music on the local disk, built in start()
 _offload: offload.Offload | None = None  # faster nodes to hand transcribe and voice to, under --offload
 _node_name: str = "oi-speaker"  # [network] name, how other nodes know this one
@@ -1050,14 +1062,15 @@ def _record_until_silence(vad, stream, sample_rate: int, silence_timeout: float 
 def _listen_for_wake(wake_model, stream, sample_rate: int,
                     threshold: float = 0.79, num_triggers: int = 2,
                     window_size: int = 5, buffer_duration: float = 0.0) -> np.ndarray:
-    """Block until wake word is detected. Returns buffered pre-trigger audio (empty if buffer_duration=0)."""
+    """Block until wake word is detected. Returns buffered pre-trigger audio (empty if buffer_duration=0),
+    or None if the speaker was sent to sleep while listening."""
     score_window = deque(maxlen=window_size)
     rolling_buffer = None
     if buffer_duration > 0.0:
         buffer_chunks = int(buffer_duration / (WAKE_CHUNK / TARGET_SAMPLE_RATE))
         rolling_buffer = deque(maxlen=buffer_chunks)
 
-    while True:
+    while not _asleep.is_set():
         audio_flat = _read_audio(stream, WAKE_CHUNK, sample_rate)
         if rolling_buffer is not None:
             rolling_buffer.append(audio_flat)
@@ -1082,6 +1095,7 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
                 if rolling_buffer is not None:
                     return np.concatenate(rolling_buffer)
                 return np.array([], dtype=np.int16)
+    return None  # sent to sleep
 
 
 def _write_wav(audio: np.ndarray, sample_rate: int, filepath: str, gain: float = 4.0):
@@ -1152,6 +1166,9 @@ def _execute_tool(tool_name: str, tool_input: dict) -> tuple[str, SpeakerState |
         return "stopped", SpeakerState.RESET
     elif tool_name == "follow_on":
         return "listening", SpeakerState.RECORDING
+    elif tool_name == "sleep":
+        go_to_sleep("asked to")
+        return "asleep", SpeakerState.RESET
     elif tool_name == "set_volume":
         return set_volume(tool_input["level"]), None
     elif tool_name == "change_volume":
@@ -1960,12 +1977,38 @@ def stop_playback():
     _player.cmd_queue.put(('stop',))
 
 
+def is_asleep() -> bool:
+    return _asleep.is_set()
+
+
+def go_to_sleep(reason: str = ""):
+    """Stop playback and stop listening for the wake word until woken. Takes effect when the speak
+    loop next waits for the wake word, so a turn in progress (the goodnight) finishes first."""
+    if _asleep.is_set():
+        return
+    log(f"sleep: going to sleep{f' ({reason})' if reason else ''}")
+    mark("sleep", reason)
+    _woken.clear()
+    _asleep.set()
+    stop_playback()
+
+
+def wake_up(reason: str = ""):
+    if not _asleep.is_set():
+        return
+    log(f"sleep: waking up{f' ({reason})' if reason else ''}")
+    mark("wake-up", reason)
+    _asleep.clear()
+    _woken.set()
+
+
 def shutdown():
     """Signal all background threads to exit cleanly."""
     if ctx is not None:
         ctx.shutdown.set()
         ctx.interrupt.set()
         ring_off(ctx)
+    _woken.set()  # a sleeping loop has to see the shutdown
     _player.cmd_queue.put(('quit',))
 
 
@@ -2272,24 +2315,31 @@ def skip(steps: int) -> str:
 def now_playing() -> str:
     """What mpv is playing: the library's tags for a file off the disk, mpv's own idea of the title
     for a stream, plus the position and the place in the queue."""
-    player = _player.mpv
-    if player is None or not _player.active:
-        return "nothing is playing"
     try:
-        path = player.path
-        info = (_library.describe(os.path.normpath(path)) if _library and path else None) or {"title": player.media_title}
-        info.pop("id", None)
-        position, duration = player.time_pos, player.duration
-        count, index = player.playlist_count, player.playlist_pos
+        info = now_playing_info()
     except Exception as e:
         return f"could not read the player: {e}"
+    return json.dumps(info) if info else "nothing is playing"
+
+
+def now_playing_info() -> dict | None:
+    """now_playing() as a dict, for the web ui. None when nothing is playing."""
+    player = _player.mpv
+    if player is None or not _player.active:
+        return None
+    path = player.path
+    info = (_library.describe(os.path.normpath(path)) if _library and path else None) or {"title": player.media_title}
+    info.pop("id", None)
+    position, duration = player.time_pos, player.duration
+    count, index = player.playlist_count, player.playlist_pos
     if position is not None:
         info["position"] = int(position)
     if duration:
         info["duration"] = int(duration)
     if count and count > 1 and index is not None:
         info["queue"] = f"track {index + 1} of {count}"
-    return json.dumps(info)
+    info["paused"] = bool(player.pause)
+    return info
 
 
 def web_search(query: str, max_results: int = WEB_SEARCH_RESULTS) -> str:
@@ -2310,6 +2360,11 @@ def _run_output(cmd: list[str]) -> str:
 
 
 def _windows_volume_endpoint():
+    import comtypes
+    try:
+        comtypes.CoInitialize()  # per thread, and the web ui calls this from fastapi's worker threads
+    except OSError:
+        pass
     from pycaw.pycaw import AudioUtilities
     speakers = AudioUtilities.GetSpeakers()
     # pycaw 2024+ wraps the device and hands the interface over directly; older releases return the
@@ -2667,6 +2722,18 @@ def _speak_loop(ctx):
                 ring_startup_stop()  # no-op once the first wake loop has stopped it
                 ring_off(ctx)
                 _alarms.release()  # a turn that didn't stop it lets a held alarm ring on
+                if _asleep.is_set():
+                    # mic closed and no wake model running until something wakes us
+                    stream.stop()
+                    log("sleep: asleep")
+                    while _asleep.is_set() and not ctx.shutdown.is_set():
+                        _woken.wait(timeout=1.0)
+                    if ctx.shutdown.is_set():
+                        break
+                    stream.start()
+                    ctx.speaker_state = SpeakerState.RESET  # drains what the mic had buffered
+                    log("sleep: awake, listening")
+                    continue
                 wake_audio = _listen_for_wake(
                     ctx.wake_model,
                     stream,
@@ -2675,6 +2742,8 @@ def _speak_loop(ctx):
                     num_triggers=ctx.wake_triggers,
                     buffer_duration=buffer_duration
                 )
+                if wake_audio is None:
+                    continue  # sent to sleep mid-listen
                 _perf_timer.start()
                 onset_remaining = ONSET_TIMEOUT
                 followup = False
@@ -2989,7 +3058,8 @@ def start(peers=None):
     ).start()
 
     global _clock
-    _clock = alarms.AlarmClock(on_fire=_fire_alarm, log=log)
+    _clock = alarms.AlarmClock(on_fire=_fire_alarm, log=log,
+                               on_sleep=lambda: go_to_sleep("schedule"), on_wake=lambda: wake_up("schedule"))
     _clock.start()
 
     global _library

@@ -317,8 +317,55 @@ async def library_rescan():
 
 @app.post("/stop")
 async def stop():
+    """The header's stop button: the music and anything ringing."""
     spk.stop_playback()
+    spk._alarms.stop()
     return {"ok": True}
+
+
+# plain defs from here: reading and setting the volume shells out (pactl, osascript) or talks COM
+@app.get("/controls")
+def controls():
+    """What the header shows: volume, now playing and whether the speaker is asleep."""
+    out = {"speaker": spk.ctx is not None, "asleep": spk.is_asleep(), "volume": None, "muted": None,
+           "now_playing": None}
+    try:
+        out["volume"], out["muted"] = spk._get_system_volume()
+    except Exception:
+        pass  # a box with no volume control just shows no slider
+    try:
+        out["now_playing"] = spk.now_playing_info()
+    except Exception:
+        pass
+    return out
+
+
+class VolumeRequest(BaseModel):
+    level: int | None = None
+    muted: bool | None = None
+
+
+@app.post("/volume")
+def volume(req: VolumeRequest):
+    if req.level is not None:
+        spk._set_system_volume(level=max(0, min(100, req.level)))
+    if req.muted is not None:
+        spk.set_mute(req.muted)
+    level, muted = spk._get_system_volume()
+    return {"volume": level, "muted": muted}
+
+
+class SleepRequest(BaseModel):
+    asleep: bool
+
+
+@app.post("/sleep")
+def sleep(req: SleepRequest):
+    if req.asleep:
+        spk.go_to_sleep("web ui")
+    else:
+        spk.wake_up("web ui")
+    return {"asleep": spk.is_asleep()}
 
 
 @app.get("/logs")
