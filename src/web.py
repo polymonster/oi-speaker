@@ -379,6 +379,16 @@ async def levels(since: int = -1, marker_since: int = -1):
     return spk.get_level_frames(since, marker_since)
 
 
+@app.get("/levels/audio.wav")
+def levels_audio():
+    """The last 30s of mic audio while timeline capture is on: what the wake word model hears."""
+    audio = spk._levels.audio()
+    buf = io.BytesIO()
+    wavfile.write(buf, spk.TARGET_SAMPLE_RATE, audio)
+    return Response(buf.getvalue(), media_type="audio/wav",
+                    headers={"Content-Disposition": 'inline; filename="mic.wav"', "Cache-Control": "no-store"})
+
+
 @app.post("/levels/enable")
 async def levels_enable(req: LevelsEnableRequest):
     """Timeline capture is off at every start — the web ui turns it on for a debugging session."""

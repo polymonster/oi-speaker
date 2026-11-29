@@ -237,6 +237,7 @@
     <button class="tl-win on" onclick="setWindow(30, this)">30s</button>
     <button class="tl-win" onclick="setWindow(60, this)">60s</button>
     <button id="tl-live" class="on" onclick="goLive()">&bull; live</button>
+    <button id="tl-listen" onclick="listenMic()" title="play the last 30s of what the mic heard (capture must be on)">listen</button>
     <span class="tl-key"><i style="background:#333"></i>peak</span>
     <span class="tl-key"><i style="background:#7af"></i>level</span>
     <span class="tl-key"><i style="background:#afa"></i>voice</span>
@@ -1207,6 +1208,17 @@ function stopTimeline() {
 
 // capture is off at every speaker start so the audio thread pays nothing for a debug view nobody is
 // watching. the server owns the flag — another phone may have turned it on
+// the mic audio as the wake word model got it, after the XVF3800's processing
+let tlAudio = null;
+function listenMic() {
+  if (tlAudio) { tlAudio.pause(); tlAudio = null; document.getElementById('tl-listen').classList.remove('on'); return; }
+  if (!tlEnabled) { alert('turn capture on first, then listen plays back the last 30s'); return; }
+  tlAudio = new Audio('/levels/audio.wav?t=' + Date.now());
+  document.getElementById('tl-listen').classList.add('on');
+  tlAudio.onended = tlAudio.onerror = () => { tlAudio = null; document.getElementById('tl-listen').classList.remove('on'); };
+  tlAudio.play();
+}
+
 async function toggleCapture() {
   const next = !tlEnabled;
   try {

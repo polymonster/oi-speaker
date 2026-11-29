@@ -49,6 +49,7 @@ import voice
 
 TARGET_SAMPLE_RATE = 16000 # 16khz
 WAKE_CHUNK = 1280 # 80ms at 16khz
+MIC_AUDIO_SECONDS = 30 # how much mic audio the timeline keeps to listen back to
 VAD_CHUNK = 512 # 32ms at 16kHz (Silero VAD frame size)
 VAD_ONSET_FRAMES = 3 # consecutive speech frames required before onset is accepted (~96ms)
 VAD_PREROLL_FRAMES = 10 # frames kept from before onset so the first phoneme survives (~320ms)
@@ -138,6 +139,7 @@ LLM_MODEL_EXCLUDE = ("audio", "realtime", "tts", "image", "live", "transcribe", 
 # so resolution tries each in turn. "" means yt-dlp's own default client chain.
 YTDLP_CLIENTS = ("tv_embedded", "", "android_vr")
 YTDLP_TIMEOUT = 60.0
+SPEAK_GRACE = 3.0  # seconds past a sentence's length before playback that never reports finishing is cut
 PROBE_BYTES = 2048  # a resolved URL can still 403 on first read; find out before mpv does
 # the probe is not enough — youtube serves the first small range and 403s the reads after it. so
 # play_url holds the turn until this much audio has actually played, or mpv gives up
@@ -742,6 +744,10 @@ class _Levels:
         # opt-in — this is a debug view, and the capture runs on every audio frame. off on every
         # start, the web ui turns it on for the length of a debugging session
         self.enabled: bool = False
+        # the mic audio itself, as the wake word model gets it (16 kHz, after the XVF's processing),
+        # so it can be listened back to from the timeline
+        self._audio = np.zeros(MIC_AUDIO_SECONDS * TARGET_SAMPLE_RATE, dtype=np.int16)
+        self._audio_pos = 0  # samples written ever; the ring index is this modulo the size
 
     def set_enabled(self, enabled: bool):
         with self._lock:
@@ -751,6 +757,28 @@ class _Levels:
                 # the counters keep climbing so a client's cursor stays valid across the gap
                 self._buffer.clear()
                 self._markers.clear()
+                self._audio_pos = 0
+
+    def append_audio(self, samples: np.ndarray):
+        if not self.enabled:
+            return
+        size = len(self._audio)
+        samples = samples[-size:]
+        with self._lock:
+            start = self._audio_pos % size
+            first = min(len(samples), size - start)
+            self._audio[start:start + first] = samples[:first]
+            self._audio[:len(samples) - first] = samples[first:]
+            self._audio_pos += len(samples)
+
+    def audio(self) -> np.ndarray:
+        """Up to the last MIC_AUDIO_SECONDS of mic audio, oldest first."""
+        with self._lock:
+            size = len(self._audio)
+            if self._audio_pos <= size:
+                return self._audio[:self._audio_pos].copy()
+            start = self._audio_pos % size
+            return np.concatenate((self._audio[start:], self._audio[:start]))
 
     def append(self, rms: float, peak: float):
         if not self.enabled:
@@ -948,6 +976,7 @@ def _read_audio(stream, chunk_size16: int, sample_rate: int) -> np.ndarray:
     if _levels.enabled:
         scaled = flat.astype(np.float32) / 32768.0
         _levels.append(float(np.sqrt(np.mean(scaled * scaled))), float(np.abs(scaled).max()))
+        _levels.append_audio(flat)
     return flat
 
 
@@ -1332,6 +1361,10 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
     # TTS runs in a separate thread so the LLM stream loop is never stalled waiting for playback.
     tts_queue: queue.Queue = queue.Queue()
 
+    # set once the turn returns. a worker still waiting on a slow synthesis when the turn ends must
+    # not speak its sentence into the next turn: ctx.interrupt is cleared by then, so it can't tell
+    turn_over = threading.Event()
+
     def _tts_worker():
         while True:
             sentence = tts_queue.get()
@@ -1340,8 +1373,8 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
                 break
             if speak_after is not None:
                 speak_after.join()
-            if not ctx.interrupt.is_set():
-                _speak(sentence)
+            if not ctx.interrupt.is_set() and not turn_over.is_set():
+                _speak(sentence, cancel=turn_over)
             tts_queue.task_done()
 
     tts_thread = threading.Thread(target=_tts_worker, daemon=True)
@@ -1355,10 +1388,20 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
         if spoken.strip():
             api_messages.append({"role": "assistant", "content": spoken})
 
+    def _wait_tts() -> bool:
+        """Wait for the queued sentences to be spoken. False as soon as the user interrupts, rather
+        than after the sentence being synthesised now, which on a worker can take seconds."""
+        spoken = threading.Event()
+        threading.Thread(target=lambda: (tts_queue.join(), spoken.set()), daemon=True).start()
+        while not spoken.wait(timeout=0.05):
+            if ctx.interrupt.is_set():
+                return False
+        return True
+
     def _speak_now(line: str):
         """Speak a canned line and wait for it, so the user hears why the turn ended."""
         tts_queue.put(line)
-        tts_queue.join()
+        _wait_tts()
         entry = {"role": "assistant", "text": line}
         chat_history.append(entry)
 
@@ -1434,7 +1477,7 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
                 tts_queue.put(sentence_buffer)
 
             # Wait for all queued sentences to finish playing before acting on finish_reason
-            tts_queue.join()
+            _wait_tts()
 
             if ctx.interrupt.is_set():
                 _record_partial(accumulated_text)
@@ -1510,6 +1553,7 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
         return next_state
 
     finally:
+        turn_over.set()
         _discard_tts()
         tts_queue.put(None)
         tts_thread.join(timeout=2.0)
@@ -1591,21 +1635,33 @@ def apply_network_settings(config: dict):
         _offload_score = None
 
 
-def _speak(text: str):
-    """Synthesise `text` with the voice model and play it, stopping early if interrupted."""
+def _speak(text: str, cancel: threading.Event | None = None):
+    """Synthesise `text` with the voice model and play it, stopping early if interrupted or if
+    `cancel` (the turn it belongs to has ended) is set."""
+    def _stopped() -> bool:
+        return ctx.interrupt.is_set() or (cancel is not None and cancel.is_set())
+
     text = _strip_markdown(text)
-    if not text or ctx is None or ctx.interrupt.is_set():
+    if not text or ctx is None or _stopped():
         return
     audio, voice_rate = _synthesize(text)
-    if not len(audio):
+    # synthesis can take a while, on a slow worker especially: the user may have barged in meanwhile
+    if not len(audio) or _stopped():
         return
     out = ctx.audio_context
     resampled = _resample_audio(audio, voice_rate, out.output_sample_rate)
     dev.play(resampled, samplerate=out.output_sample_rate, device=out.output_dev_index)
     done = threading.Event()
     threading.Thread(target=lambda: (dev.wait(), done.set()), daemon=True).start()
+    # sounddevice's wait has no timeout: a stream whose end never gets reported would hold the turn
+    # (and the ring on "thinking") until something else played. give up a little after it should end
+    deadline = time.monotonic() + len(resampled) / out.output_sample_rate + SPEAK_GRACE
     while not done.wait(timeout=0.05):
-        if ctx.interrupt.is_set():
+        if _stopped():
+            dev.stop()
+            return
+        if time.monotonic() > deadline:
+            log(f"speak: playback didn't report finishing {SPEAK_GRACE:.0f}s past its end, stopping it")
             dev.stop()
             return
 

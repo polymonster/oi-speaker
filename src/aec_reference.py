@@ -8,6 +8,7 @@ clocks in step, and makes it the default sink so mpv and a "pulse"/"default" sou
 follow it. The array's own 3.5mm jack also gets the audio; leave it unplugged.
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,12 @@ def _pactl(*args: str) -> str:
 def _sinks() -> list[str]:
     # "id\tname\tdriver\tformat\tstate"
     return [line.split("\t")[1] for line in _pactl("list", "short", "sinks").splitlines() if "\t" in line]
+
+
+def _volume(sink: str) -> int:
+    # "Volume: front-left: 29491 /  45% / -20.81 dB, ..." — channels move together, first will do
+    match = re.search(r"(\d+)%", _pactl("get-sink-volume", sink))
+    return int(match.group(1)) if match else 100
 
 
 def _is_xvf(sink: str) -> bool:
@@ -68,6 +75,9 @@ def _remove(log):
     if not modules:
         return
     restore = next((s for _, args in modules for s in _slaves(args) if not _is_xvf(s)), None)
+    if restore and SINK_NAME in _sinks():
+        # the level people set was on our sink; hand it back to the output they will be using
+        _pactl("set-sink-volume", restore, f"{_volume(SINK_NAME)}%")
     if _pactl("get-default-sink") == SINK_NAME and restore:
         _pactl("set-default-sink", restore)
     for module_id, _ in modules:
@@ -105,9 +115,17 @@ def apply(enabled: bool, output_sink: str = "", log=print):
             return
         for module_id, _ in modules:
             _pactl("unload-module", module_id)
+        level = _volume(output)
         _pactl("load-module", MODULE, f"sink_name={SINK_NAME}", f"slaves={','.join(wanted)}")
+        # one volume control, not two multiplied together: the outputs go to full and the level they
+        # had moves onto our sink, which is what the slider and the volume tools set from now on.
+        # the array at full also gives the echo canceller the strongest reference to work with
+        _pactl("set-sink-volume", SINK_NAME, f"{level}%")
+        for sink in wanted:
+            _pactl("set-sink-volume", sink, "100%")
+            _pactl("set-sink-mute", sink, "0")
         _pactl("set-default-sink", SINK_NAME)
-        log(f"aec reference: on, playing to {output} and {xvf} (default sink {SINK_NAME})")
+        log(f"aec reference: on, playing to {output} and {xvf} (default sink {SINK_NAME}, volume {level}%)")
     except (subprocess.SubprocessError, OSError) as e:
         detail = getattr(e, "stderr", "") or e
         log(f"aec reference: pactl failed: {str(detail).strip()}")
