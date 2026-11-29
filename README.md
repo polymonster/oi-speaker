@@ -225,6 +225,15 @@ the reference, so it still reaches the wake word model.
 
 To check it's working, play some music and run:
 
+To find the reference delay that cancels the most, run this on the speaker while it plays music
+in a quiet room. It tries each `AUDIO_MGR_SYS_DELAY` and measures how much music is left in the
+mic:
+
+```bash
+python tools/aec_sweep.py               # puts the original delay back afterwards
+python tools/aec_sweep.py --keep-best
+```
+
 ```bash
 xvf3800 AEC_AECCONVERGED     # 1 once the canceller has locked on to the reference
 pactl list short sinks       # oi_aec should be there, and be the default
