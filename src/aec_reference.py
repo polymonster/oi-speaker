@@ -6,6 +6,11 @@ radio and TTS as if someone in the room were talking. This builds a PulseAudio c
 on pipewire-pulse too) that plays to both the real output and the XVF3800 at once, keeping the two
 clocks in step, and makes it the default sink so mpv and a "pulse"/"default" sounddevice output
 follow it. The array's own 3.5mm jack also gets the audio; leave it unplugged.
+
+Volume is applied after the split, on the real output only: the combined sink and the array stay at
+100%, so the echo canceller always gets the full signal. A reference turned down with the volume
+can sit under the canceller's silence threshold, and it then never adapts. The volume tools and the
+web slider set the sink volume_sink() names.
 """
 
 import re
@@ -17,6 +22,14 @@ SINK_NAME = "oi_aec"
 MODULE = "module-combine-sink"
 # how the array's playback sink is named: pulse uses the usb product string, pipewire the vendor
 XVF_MATCH = ("xvf3800", "respeaker", "seeed", "2886")
+
+_output: str | None = None  # the sink people hear while the combined sink is up, for the volume
+
+
+def volume_sink() -> str:
+    """The sink whose volume is the speaker's volume: the real output while the combined sink is up
+    (so the array's reference stays at full), else whatever is the default."""
+    return _output or "@DEFAULT_SINK@"
 
 
 def _pactl(*args: str) -> str:
@@ -32,6 +45,40 @@ def _volume(sink: str) -> int:
     # "Volume: front-left: 29491 /  45% / -20.81 dB, ..." — channels move together, first will do
     match = re.search(r"(\d+)%", _pactl("get-sink-volume", sink))
     return int(match.group(1)) if match else 100
+
+
+def _muted(sink: str) -> bool:
+    return _pactl("get-sink-mute", sink).endswith("yes")
+
+
+def _our_streams() -> list[str]:
+    """Ids of the streams our sink feeds the outputs with. Both are named "<sink> output", and the
+    stream-restore module puts a volume saved under that name back on them, so a level or mute
+    left over from earlier can silence the array's copy while the room still hears the music."""
+    ids, current = [], None
+    for line in _pactl("list", "sink-inputs").splitlines():
+        line = line.strip()
+        if line.startswith("Sink Input #"):
+            current = line[len("Sink Input #"):]
+        elif current and line == f'media.name = "{SINK_NAME} output"':
+            ids.append(current)
+    return ids
+
+
+def _full_reference(output: str, xvf: str):
+    """Our sink and the array at 100%, unmuted. Any level or mute already on our sink (set before
+    volume moved to the output, or by hand) is moved onto the output, so loudness doesn't jump."""
+    level, muted = _volume(SINK_NAME), _muted(SINK_NAME)
+    if level != 100:
+        _pactl("set-sink-volume", output, f"{round(_volume(output) * level / 100)}%")
+    if muted:
+        _pactl("set-sink-mute", output, "1")
+    for sink in (SINK_NAME, xvf):
+        _pactl("set-sink-volume", sink, "100%")
+        _pactl("set-sink-mute", sink, "0")
+    for stream in _our_streams():
+        _pactl("set-sink-input-volume", stream, "100%")
+        _pactl("set-sink-input-mute", stream, "0")
 
 
 def _is_xvf(sink: str) -> bool:
@@ -71,13 +118,12 @@ def _pick_output(sinks: list[str], output_sink: str, previous: list[str]) -> str
 
 
 def _remove(log):
+    global _output
+    _output = None
     modules = _our_modules()
     if not modules:
         return
     restore = next((s for _, args in modules for s in _slaves(args) if not _is_xvf(s)), None)
-    if restore and SINK_NAME in _sinks():
-        # the level people set was on our sink; hand it back to the output they will be using
-        _pactl("set-sink-volume", restore, f"{_volume(SINK_NAME)}%")
     if _pactl("get-default-sink") == SINK_NAME and restore:
         _pactl("set-default-sink", restore)
     for module_id, _ in modules:
@@ -88,6 +134,7 @@ def _remove(log):
 def apply(enabled: bool, output_sink: str = "", log=print):
     """Set up (or tear down) the combine sink. Safe to call repeatedly: an existing sink with the
     same outputs is left alone, so a settings save doesn't interrupt what is playing."""
+    global _output
     if sys.platform != "linux" or not shutil.which("pactl"):
         if enabled:
             log("aec reference: needs linux with pulseaudio or pipewire-pulse (pactl), skipping")
@@ -110,22 +157,19 @@ def apply(enabled: bool, output_sink: str = "", log=print):
 
         wanted = [output, xvf]
         if len(modules) == 1 and _slaves(modules[0][1]) == wanted:
+            _output = output
+            _full_reference(output, xvf)  # moves a level left on our sink by an older version
             if _pactl("get-default-sink") != SINK_NAME:
                 _pactl("set-default-sink", SINK_NAME)
             return
         for module_id, _ in modules:
             _pactl("unload-module", module_id)
-        level = _volume(output)
         _pactl("load-module", MODULE, f"sink_name={SINK_NAME}", f"slaves={','.join(wanted)}")
-        # one volume control, not two multiplied together: the outputs go to full and the level they
-        # had moves onto our sink, which is what the slider and the volume tools set from now on.
-        # the array at full also gives the echo canceller the strongest reference to work with
-        _pactl("set-sink-volume", SINK_NAME, f"{level}%")
-        for sink in wanted:
-            _pactl("set-sink-volume", sink, "100%")
-            _pactl("set-sink-mute", sink, "0")
+        _output = output
+        _full_reference(output, xvf)
         _pactl("set-default-sink", SINK_NAME)
-        log(f"aec reference: on, playing to {output} and {xvf} (default sink {SINK_NAME}, volume {level}%)")
+        log(f"aec reference: on, playing to {output} and {xvf} (default sink {SINK_NAME}); "
+            f"reference at full, volume {_volume(output)}% on {output}")
     except (subprocess.SubprocessError, OSError) as e:
         detail = getattr(e, "stderr", "") or e
         log(f"aec reference: pactl failed: {str(detail).strip()}")

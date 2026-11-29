@@ -214,7 +214,9 @@ aec_reference = true
 
 On start (and on each settings save) this loads a PulseAudio `module-combine-sink` named `oi_aec`
 over the real output and the XVF3800, and makes it the default sink. It works on pipewire-pulse
-too. The combine sink keeps the two clocks in step. The array's 3.5mm jack also gets the audio, so
+too. The combine sink keeps the two clocks in step. The volume is applied
+after the split, on the real output only: `oi_aec` and the array stay at 100%, so the echo
+canceller always gets the full signal whatever the volume is. The array's 3.5mm jack also gets the audio, so
 leave it unplugged. Turning the option off removes the sink and restores the previous default.
 Linux only.
 

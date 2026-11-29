@@ -2438,8 +2438,8 @@ def _get_system_volume() -> tuple[int, bool]:
     """The default output's level (0-100) and whether it is muted."""
     if sys.platform == "linux":
         # "Volume: front-left: 29491 /  45% / -20.81 dB, ..." — channels move together, first will do
-        level = int(re.search(r"(\d+)%", _run_output(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])).group(1))
-        muted = _run_output(["pactl", "get-sink-mute", "@DEFAULT_SINK@"]).endswith("yes")
+        level = int(re.search(r"(\d+)%", _run_output(["pactl", "get-sink-volume", aec_reference.volume_sink()])).group(1))
+        muted = _run_output(["pactl", "get-sink-mute", aec_reference.volume_sink()]).endswith("yes")
     elif sys.platform == "darwin":
         level = int(_run_output(["osascript", "-e", "output volume of (get volume settings)"]))
         muted = _run_output(["osascript", "-e", "output muted of (get volume settings)"]) == "true"
@@ -2457,9 +2457,9 @@ def _set_system_volume(level: int | None = None, muted: bool | None = None):
     unmuting brings back the volume from before, rather than whatever 'mute' had set it to."""
     if sys.platform == "linux":
         if level is not None:
-            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"], check=True)
+            subprocess.run(["pactl", "set-sink-volume", aec_reference.volume_sink(), f"{level}%"], check=True)
         if muted is not None:
-            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"], check=True)
+            subprocess.run(["pactl", "set-sink-mute", aec_reference.volume_sink(), "1" if muted else "0"], check=True)
     elif sys.platform == "darwin":
         if level is not None:
             subprocess.run(["osascript", "-e", f"set volume output volume {level}"], check=True)
