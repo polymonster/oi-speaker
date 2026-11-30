@@ -413,15 +413,17 @@ Use Piper-TTS to generate random positive samples + add custom user generated on
 
 ### Recording from the speaker
 
-Each mode saves the 4 seconds before every wake to a wav under `training/training_data/recordings/`:
+Pick a mode under **training → record** in the settings tab. It applies on save, with no
+restart, so it can go on for an evening of TV and off again. Each mode saves wavs under
+`training/training_data/recordings/`. The wake modes save the 4 seconds before each wake:
 
-| flag | saves to | speaker |
-|---|---|---|
-| `--record-wakes` | `wakes/` | works as normal. Leave it on for a while, then sort the clips into `positives/` and `false_positives/` by hand |
-| `--record-negatives` | `false_positives/` | doesn't answer, every wake is taken to be false. For leaving on with the TV or radio going |
-| `--record-positives` | `positives/` | records each utterance it hears, no wake word needed |
+| record | flag | saves to | speaker |
+|---|---|---|---|
+| `wakes` | `--record-wakes` | `wakes/` | works as normal. Leave it on for a while, then sort the clips into `positives/` and `false_positives/` by hand |
+| `false_positives` | `--record-negatives` | `false_positives/` | doesn't answer, every wake is taken to be false. For leaving on with the TV or radio going |
+| `positives` | `--record-positives` | `positives/` | records each utterance it hears, no wake word needed |
 
-On a service, add the flag to `OI_SPEAKER_ARGS` in `~/.config/oi-speaker/env` and restart. To pull
+The flags still work, and set the mode at start up when the setting is `off`. For a flag on a service, add it to `OI_SPEAKER_ARGS` in `~/.config/oi-speaker/env` and restart. To pull
 the clips back, run `python3 -m http.server 8080` in the repo on the speaker, then
 `python training/sync.py <speaker-ip>` here.
 

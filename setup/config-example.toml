@@ -73,6 +73,18 @@ mono_output = false
 aec_reference = false
 # Which sink people actually hear (part of its pactl name), when the default isn't it. Default: "".
 aec_output_sink = ""
+# How strong a copy the XVF3800 gets, 0-1 (1 = the full signal). Lower makes its echo suppressor
+# less aggressive: less chopping of your voice, more of the music let through. Default: 1.0.
+aec_reference_level = 1.0
+
+[training]
+# Save audio for training the wake word, switchable from the settings tab without a restart:
+#   off              nothing saved
+#   wakes            works as normal, saves every wake to sort by hand later
+#   false_positives  doesn't answer, saves every wake as a false positive (leave on with the tv)
+#   positives        no wake word, saves each utterance it hears
+# Saved under training/training_data/recordings/. Default: "off".
+record = "off"
 
 [library]
 # Folders of music to search and play, e.g. a usb drive: ["/media/usb"], or ["F:/"] on Windows.

@@ -65,17 +65,20 @@ def _our_streams() -> list[str]:
     return ids
 
 
-def _full_reference(output: str, xvf: str):
-    """Our sink and the array at 100%, unmuted. Any level or mute already on our sink (set before
+def _full_reference(output: str, xvf: str, level: float = 1.0):
+    """Our sink at 100% and the array at `level` (0-1 linear, 1 = the full signal), unmuted. Any level or mute already on our sink (set before
     volume moved to the output, or by hand) is moved onto the output, so loudness doesn't jump."""
     level, muted = _volume(SINK_NAME), _muted(SINK_NAME)
     if level != 100:
         _pactl("set-sink-volume", output, f"{round(_volume(output) * level / 100)}%")
     if muted:
         _pactl("set-sink-mute", output, "1")
-    for sink in (SINK_NAME, xvf):
-        _pactl("set-sink-volume", sink, "100%")
-        _pactl("set-sink-mute", sink, "0")
+    _pactl("set-sink-volume", SINK_NAME, "100%")
+    _pactl("set-sink-mute", SINK_NAME, "0")
+    # a decimal is a linear factor to pactl. a weaker reference makes the array's echo suppressor
+    # less aggressive: less gating of the voice, more of the music let through
+    _pactl("set-sink-volume", xvf, f"{level:.3f}")
+    _pactl("set-sink-mute", xvf, "0")
     for stream in _our_streams():
         _pactl("set-sink-input-volume", stream, "100%")
         _pactl("set-sink-input-mute", stream, "0")
@@ -131,7 +134,7 @@ def _remove(log):
     log(f"aec reference: off, default sink back to {restore}")
 
 
-def apply(enabled: bool, output_sink: str = "", log=print):
+def apply(enabled: bool, output_sink: str = "", log=print, level: float = 1.0):
     """Set up (or tear down) the combine sink. Safe to call repeatedly: an existing sink with the
     same outputs is left alone, so a settings save doesn't interrupt what is playing."""
     global _output
@@ -158,7 +161,7 @@ def apply(enabled: bool, output_sink: str = "", log=print):
         wanted = [output, xvf]
         if len(modules) == 1 and _slaves(modules[0][1]) == wanted:
             _output = output
-            _full_reference(output, xvf)  # moves a level left on our sink by an older version
+            _full_reference(output, xvf, level)  # also moves a level left on our sink by an older version
             if _pactl("get-default-sink") != SINK_NAME:
                 _pactl("set-default-sink", SINK_NAME)
             return
@@ -166,10 +169,10 @@ def apply(enabled: bool, output_sink: str = "", log=print):
             _pactl("unload-module", module_id)
         _pactl("load-module", MODULE, f"sink_name={SINK_NAME}", f"slaves={','.join(wanted)}")
         _output = output
-        _full_reference(output, xvf)
+        _full_reference(output, xvf, level)
         _pactl("set-default-sink", SINK_NAME)
         log(f"aec reference: on, playing to {output} and {xvf} (default sink {SINK_NAME}); "
-            f"reference at full, volume {_volume(output)}% on {output}")
+            f"reference level {level:.2f}, volume {_volume(output)}% on {output}")
     except (subprocess.SubprocessError, OSError) as e:
         detail = getattr(e, "stderr", "") or e
         log(f"aec reference: pactl failed: {str(detail).strip()}")

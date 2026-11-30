@@ -192,7 +192,7 @@ async def audio_devices():
 # key added after a box was set up is unreachable from the web UI — the only place to add it is the
 # config file the UI exists to avoid editing. surface these whether or not they are on disk; saving
 # writes them back. keep in step with apply_audio_settings()
-_AUDIO_DEFAULTS = {"duck_volume": 0, "mono_output": False, "aec_reference": False, "aec_output_sink": ""}
+_AUDIO_DEFAULTS = {"duck_volume": 0, "mono_output": False, "aec_reference": False, "aec_output_sink": "", "aec_reference_level": 1.0}
 
 @app.get("/settings")
 async def get_settings():
@@ -206,6 +206,7 @@ async def get_settings():
     for key, default in _AUDIO_DEFAULTS.items():
         audio.setdefault(key, default)
     cfg.setdefault("library", {}).setdefault("paths", [])
+    cfg.setdefault("training", {}).setdefault("record", "off")
     return cfg
 
 
@@ -217,6 +218,7 @@ async def update_settings(settings: dict[str, Any] = Body(...)):
     with open(CONFIG_PATH, "wb") as f:
         f.write(tomli_w.dumps(settings).encode())
     spk.apply_audio_settings(settings)
+    spk.apply_training_settings(settings)
     spk.apply_llm_settings(settings)
     spk.apply_transcribe_settings(settings)
     spk.apply_voice_settings(settings)

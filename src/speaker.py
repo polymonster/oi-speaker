@@ -842,6 +842,20 @@ _clock: alarms.AlarmClock | None = None  # the saved clock alarms, built in star
 # sleep: no wake word listening (the bulk of the idle cpu), mic closed, ring off. the web ui keeps
 # running. set by the web ui, the sleep tool or the schedule; cleared the same ways or by an alarm
 _asleep = threading.Event()
+
+# training capture, switchable from the settings tab: what the speaker saves, and where
+#   wakes            works as normal, saves every wake to sort by hand later
+#   false_positives  doesn't answer, every wake is saved as a false positive (leave on with the tv)
+#   positives        no wake word, saves each utterance it hears
+RECORD_DIRS = {
+    "wakes": "training/training_data/recordings/wakes",
+    "false_positives": "training/training_data/recordings/false_positives",
+    "positives": "training/training_data/recordings/positives",
+}
+RECORD_MODES = ("off", *RECORD_DIRS)
+RECORD_BUFFER_SECONDS = 4.0  # audio kept from before each wake
+_record_mode = "off"
+_record_changed = threading.Event()  # pulls the wake listen out, so a new mode applies at once
 _woken = threading.Event()  # what the sleeping loop waits on
 _library: library.Library | None = None  # music on the local disk, built in start()
 _offload: offload.Offload | None = None  # faster nodes to hand transcribe and voice to, under --offload
@@ -1099,7 +1113,7 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
         buffer_chunks = int(buffer_duration / (WAKE_CHUNK / TARGET_SAMPLE_RATE))
         rolling_buffer = deque(maxlen=buffer_chunks)
 
-    while not _asleep.is_set():
+    while not _asleep.is_set() and not _record_changed.is_set():
         audio_flat = _read_audio(stream, WAKE_CHUNK, sample_rate)
         if rolling_buffer is not None:
             rolling_buffer.append(audio_flat)
@@ -1124,7 +1138,7 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
                 if rolling_buffer is not None:
                     return np.concatenate(rolling_buffer)
                 return np.array([], dtype=np.int16)
-    return None  # sent to sleep
+    return None  # sent to sleep, or the recording mode changed
 
 
 def _write_wav(audio: np.ndarray, sample_rate: int, filepath: str, gain: float = 4.0):
@@ -2087,7 +2101,35 @@ def apply_audio_settings(config: dict):
     _mono_output = bool(audio_cfg.get("mono_output", False))
     log(f"audio settings applied — duck_volume={_duck_volume} mono_output={_mono_output}")
     # play what we output to the XVF3800 too, so its echo canceller can take it out of the mic
-    aec_reference.apply(bool(audio_cfg.get("aec_reference", False)), str(audio_cfg.get("aec_output_sink", "")), log=log)
+    level = max(0.0, min(1.0, float(audio_cfg.get("aec_reference_level", 1.0))))
+    aec_reference.apply(bool(audio_cfg.get("aec_reference", False)), str(audio_cfg.get("aec_output_sink", "")),
+                        log=log, level=level)
+
+
+def set_record_mode(mode: str):
+    global _record_mode
+    if mode not in RECORD_MODES:
+        log(f"training: unknown record mode '{mode}', expected one of {', '.join(RECORD_MODES)}")
+        return
+    if mode == _record_mode:
+        return
+    if mode != "off":
+        os.makedirs(RECORD_DIRS[mode], exist_ok=True)
+    _record_mode = mode
+    _record_changed.set()
+    log(f"training: record mode {mode}" + (f", saving to {RECORD_DIRS[mode]}" if mode != "off" else ""))
+
+
+def apply_training_settings(config: dict):
+    """[training] record from the settings tab, applied at once. The --record-* flags set the mode
+    at start up when config.toml leaves it off."""
+    mode = str(config.get("training", {}).get("record", "off"))
+    if mode == "off":
+        for flag, flag_mode in (("--record-wakes", "wakes"), ("--record-negatives", "false_positives"),
+                                ("--record-positives", "positives")):
+            if flag in sys.argv:
+                mode = flag_mode
+    set_record_mode(mode)
 
 
 def llm_key_paths() -> list[str]:
@@ -2747,26 +2789,7 @@ def _speak_loop(ctx):
     log("oi!! speak! loop!!")
     _play_oneshot_audio_file("sounds/startup.m4a")
 
-    # training data capture
     wake_audio = None
-    buffer_duration = 0.0
-    record_dir = None
-    stash_dir = None  # --record-wakes: keep working as normal, but save every wake to sort through later
-    if "--record-wakes" in sys.argv:
-        log("recording wakes")
-        buffer_duration = 4.0
-        stash_dir = "training/training_data/recordings/wakes"
-        os.makedirs(stash_dir, exist_ok=True)
-    if "--record-negatives" in sys.argv:
-        log("recording negatives")
-        buffer_duration = 4.0
-        record_dir = "training/training_data/recordings/false_positives"
-        os.makedirs(record_dir, exist_ok=True)
-    elif "--record-positives" in sys.argv:
-        log("recording positives")
-        record_dir = "training/training_data/recordings/positives"
-        ctx.speaker_state = SpeakerState.VAD_RECORD
-        os.makedirs(record_dir, exist_ok=True)
 
     # the loop
     transcribed_request = ""
@@ -2790,29 +2813,32 @@ def _speak_loop(ctx):
                     ctx.speaker_state = SpeakerState.RESET  # drains what the mic had buffered
                     log("sleep: awake, listening")
                     continue
+                _record_changed.clear()
+                mode = _record_mode  # read once: the settings tab can change it mid-listen
+                if mode == "positives":
+                    ctx.speaker_state = SpeakerState.VAD_RECORD
+                    continue
                 wake_audio = _listen_for_wake(
                     ctx.wake_model,
                     stream,
                     ctx.audio_context.input_sample_rate,
                     threshold=ctx.wake_threshold,
                     num_triggers=ctx.wake_triggers,
-                    buffer_duration=buffer_duration
+                    buffer_duration=RECORD_BUFFER_SECONDS if mode != "off" else 0.0
                 )
                 if wake_audio is None:
-                    continue  # sent to sleep mid-listen
+                    continue  # sent to sleep, or the record mode changed, mid-listen
                 _perf_timer.start()
                 onset_remaining = ONSET_TIMEOUT
                 followup = False
-                if record_dir:
-                    filepath = f"{record_dir}/{int(time.time() * 1000)}.wav"
+                if mode != "off":
+                    filepath = f"{RECORD_DIRS[mode]}/{int(time.time() * 1000)}.wav"
                     log(f"caching {filepath}")
                     _write_wav(wake_audio, TARGET_SAMPLE_RATE, filepath)
-                    ctx.speaker_state = SpeakerState.LISTEN_FOR_WAKE
+                if mode == "false_positives":
+                    # every wake is taken to be false: saved, not answered
+                    ctx.speaker_state = SpeakerState.RESET
                 else:
-                    if stash_dir:
-                        filepath = f"{stash_dir}/{int(time.time() * 1000)}.wav"
-                        log(f"caching {filepath}")
-                        _write_wav(wake_audio, TARGET_SAMPLE_RATE, filepath)
                     _alarms.hold()  # quiet while the user talks, so the request can be heard
                     ring_wake(ctx)
                     _play_oneshot_audio_file("sounds/wake.wav")
@@ -2878,9 +2904,12 @@ def _speak_loop(ctx):
                 ctx.speaker_state = SpeakerState.LISTEN_FOR_WAKE
                 log("return to listen for wake")
             elif ctx.speaker_state == SpeakerState.VAD_RECORD:
+                if _record_mode != "positives" or _asleep.is_set():
+                    ctx.speaker_state = SpeakerState.RESET  # switched off in settings, or sent to sleep
+                    continue
                 ring_recording(ctx)
                 audio = _vad_record(ctx.vad, stream, ctx.audio_context.input_sample_rate)
-                filepath = f"{record_dir}/{int(time.time() * 1000)}.wav"
+                filepath = f"{RECORD_DIRS['positives']}/{int(time.time() * 1000)}.wav"
                 log(f"caching {filepath}")
                 _write_wav(audio, ctx.audio_context.input_sample_rate, filepath, gain=1.0)
 
@@ -3068,6 +3097,7 @@ def start(peers=None):
         log(json.dumps(enumerate_audio_devices(), indent=4))
     audio_cfg = config["audio"]
     apply_audio_settings(config)
+    apply_training_settings(config)
     input_dev_info = _get_audio_device_index(audio_cfg["input_device"])
     output_dev_info = _get_audio_device_index(audio_cfg["output_device"])
     for kind, info in (("input", input_dev_info), ("output", output_dev_info)):

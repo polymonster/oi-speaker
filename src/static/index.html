@@ -668,6 +668,11 @@ async function loadSettings() {
   form.addEventListener('input', markDirty);
 }
 
+// settings that take one of a fixed set of values, shown as a dropdown rather than free text
+const FIXED_OPTIONS = {
+  'training.record': ['off', 'wakes', 'false_positives', 'positives'],
+};
+
 function renderObj(container, obj, path) {
   for (const [key, val] of Object.entries(obj)) {
     if (key === 'hints' || key === 'meta' || ((key === 'llm' || BACKEND_KINDS.includes(key)) && path.length === 0)) {
@@ -686,7 +691,7 @@ function renderObj(container, obj, path) {
       div.className = 'setting';
       const deviceOptions = fullPath === 'audio.input_device' ? audioDevices.inputs
                           : fullPath === 'audio.output_device' ? audioDevices.outputs
-                          : null;
+                          : FIXED_OPTIONS[fullPath] || null;
       if (typeof val === 'boolean') {
         div.innerHTML = `<label>${fullPath}</label><input type="checkbox" data-path="${fullPath}"${val ? ' checked' : ''}>`;
       } else if (deviceOptions && deviceOptions.length > 0) {
