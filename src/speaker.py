@@ -1805,96 +1805,108 @@ def _player_loop():
         except queue.Empty:
             continue
 
-        if cmd == 'play':
-            _stop()
-            url, headers, start_time, original_url, watch = args[0], args[1], args[2], args[3], args[4]
-            # a list is a playlist off the disk: the first plays now, the rest queue behind it
-            urls = url if isinstance(url, list) else [url]
-            url = urls[0]
-            log(f"play_url: {url[:80]}..." + (f" (+{len(urls) - 1} queued)" if len(urls) > 1 else ""))
-            current = watch  # bound now — the callbacks must not see a later play's watch
-            player = mpv.MPV(vid=False, terminal=False,
-                             user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                             cache=True,
-                             cache_secs=30,
-                             audio_buffer=2,
-                             demuxer_max_bytes="50MiB",
-                             audio_channels="mono" if _mono_output else "auto-safe",
-                             log_handler=lambda level, component, message: _watch_mpv_log(current, level, component, message),
-                             loglevel="warn")
-            player.observe_property("time-pos", lambda _name, value: _watch_position(current, value))
-            player.event_callback("end-file")(lambda event: _watch_end_file(current, event))
-            if headers:
-                for header in headers:
-                    name, _, value = header.partition(":")
-                    # mpv sends its own user agent, so one in the list would go out twice
-                    if name.strip().lower() == "user-agent":
-                        player['user_agent'] = value.strip()
-                    else:
-                        player.command("change-list", "http-header-fields", "append", header)
-            if start_time:
-                player['start'] = str(int(start_time))
-            player.play(url)
-            for queued in urls[1:]:
-                player.playlist_append(queued)
-            _player.mpv = player
-            _player.current_url = original_url
-            _player.active = True
+        # one bad command must not end the thread: it is the only thing that plays music, and with
+        # it gone nothing plays again until a restart
+        try:
+            if cmd == 'play':
+                _stop()
+                url, headers, start_time, original_url, watch = args[0], args[1], args[2], args[3], args[4]
+                # a list is a playlist off the disk: the first plays now, the rest queue behind it
+                urls = url if isinstance(url, list) else [url]
+                url = urls[0]
+                log(f"play_url: {url[:80]}..." + (f" (+{len(urls) - 1} queued)" if len(urls) > 1 else ""))
+                current = watch  # bound now — the callbacks must not see a later play's watch
+                player = mpv.MPV(vid=False, terminal=False,
+                                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                 cache=True,
+                                 cache_secs=30,
+                                 audio_buffer=2,
+                                 demuxer_max_bytes="50MiB",
+                                 audio_channels="mono" if _mono_output else "auto-safe",
+                                 log_handler=lambda level, component, message: _watch_mpv_log(current, level, component, message),
+                                 loglevel="warn")
+                player.observe_property("time-pos", lambda _name, value: _watch_position(current, value))
+                player.event_callback("end-file")(lambda event: _watch_end_file(current, event))
+                if headers:
+                    for header in headers:
+                        name, _, value = header.partition(":")
+                        # mpv sends its own user agent, so one in the list would go out twice
+                        if name.strip().lower() == "user-agent":
+                            player['user-agent'] = value.strip()
+                        else:
+                            player.command("change-list", "http-header-fields", "append", header)
+                if start_time:
+                    player['start'] = str(int(start_time))
+                player.play(url)
+                for queued in urls[1:]:
+                    player.playlist_append(queued)
+                _player.mpv = player
+                _player.current_url = original_url
+                _player.active = True
 
-        elif cmd == 'play_file':
-            _stop()
-            path, cleanup_dir = args[0], args[1]
-            log(f"playing: {path}")
-            player = mpv.MPV(vid=False, terminal=False,
-                             audio_channels="mono" if _mono_output else "auto-safe",
-                             log_handler=lambda level, component, message: print(f"[mpv/{component}] {level}: {message}"),
-                             loglevel="warn")
-            player.play(path)
-            _player.mpv = player
-            _player.active = True
+            elif cmd == 'play_file':
+                _stop()
+                path, cleanup_dir = args[0], args[1]
+                log(f"playing: {path}")
+                player = mpv.MPV(vid=False, terminal=False,
+                                 audio_channels="mono" if _mono_output else "auto-safe",
+                                 log_handler=lambda level, component, message: print(f"[mpv/{component}] {level}: {message}"),
+                                 loglevel="warn")
+                player.play(path)
+                _player.mpv = player
+                _player.active = True
 
-        elif cmd == 'stop':
-            _stop()
+            elif cmd == 'stop':
+                _stop()
 
-        elif cmd == 'skip':
-            if player is not None:
-                try:
-                    for _ in range(abs(args[0])):
-                        player.command("playlist-next" if args[0] > 0 else "playlist-prev")
-                except Exception:
-                    pass  # mpv refuses to step past either end of the playlist
+            elif cmd == 'skip':
+                if player is not None:
+                    try:
+                        for _ in range(abs(args[0])):
+                            player.command("playlist-next" if args[0] > 0 else "playlist-prev")
+                    except Exception:
+                        pass  # mpv refuses to step past either end of the playlist
 
-        elif cmd == 'pause':
-            if player is not None:
-                try:
-                    player.pause = True
-                except Exception:
-                    pass
+            elif cmd == 'pause':
+                if player is not None:
+                    try:
+                        player.pause = True
+                    except Exception:
+                        pass
 
-        elif cmd == 'resume':
-            if player is not None:
-                try:
-                    player.pause = False
-                except Exception:
-                    pass
+            elif cmd == 'resume':
+                if player is not None:
+                    try:
+                        player.pause = False
+                    except Exception:
+                        pass
 
-        elif cmd == 'duck':
-            if player is not None:
-                try:
-                    player.volume = args[0]
-                except Exception:
-                    pass
+            elif cmd == 'duck':
+                if player is not None:
+                    try:
+                        player.volume = args[0]
+                    except Exception:
+                        pass
 
-        elif cmd == 'unduck':
-            if player is not None:
-                try:
-                    player.volume = 100
-                except Exception:
-                    pass
+            elif cmd == 'unduck':
+                if player is not None:
+                    try:
+                        player.volume = 100
+                    except Exception:
+                        pass
 
-        elif cmd == 'quit':
-            _stop()
-            break
+            elif cmd == 'quit':
+                _stop()
+                break
+        except Exception as e:
+            log(f"player: '{cmd}' failed: {type(e).__name__}: {e}")
+            if cmd in ('play', 'play_file') and watch is not None:
+                watch.failure = f"player error: {e}"
+                watch.settled.set()
+            try:
+                _stop()
+            except Exception:
+                pass
 
 
 def _ytdlp(args: list[str], client: str = "") -> subprocess.CompletedProcess:
