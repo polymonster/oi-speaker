@@ -136,8 +136,9 @@ LLM_EFFORTS = ("low", "medium", "high")
 LLM_MODEL_EXCLUDE = ("audio", "realtime", "tts", "image", "live", "transcribe", "search", "robotics", "computer-use")
 
 # YouTube rejects player clients unpredictably — one that worked an hour ago starts returning 403 —
-# so resolution tries each in turn. "" means yt-dlp's own default client chain.
-YTDLP_CLIENTS = ("tv_embedded", "", "android_vr")
+# so resolution tries each in turn. "" means yt-dlp's own default client chain, which yt-dlp keeps
+# current as YouTube changes, so it goes first; the pinned ones are fallbacks
+YTDLP_CLIENTS = ("", "android_vr", "web_safari")
 YTDLP_TIMEOUT = 60.0
 SPEAK_GRACE = 3.0  # seconds past a sentence's length before playback that never reports finishing is cut
 PROBE_BYTES = 2048  # a resolved URL can still 403 on first read; find out before mpv does
@@ -1825,7 +1826,12 @@ def _player_loop():
             player.event_callback("end-file")(lambda event: _watch_end_file(current, event))
             if headers:
                 for header in headers:
-                    player.command("change-list", "http-header-fields", "append", header)
+                    name, _, value = header.partition(":")
+                    # mpv sends its own user agent, so one in the list would go out twice
+                    if name.strip().lower() == "user-agent":
+                        player['user_agent'] = value.strip()
+                    else:
+                        player.command("change-list", "http-header-fields", "append", header)
             if start_time:
                 player['start'] = str(int(start_time))
             player.play(url)
@@ -1906,7 +1912,7 @@ def _ytdlp_error(stderr: str) -> str:
     return (errors[-1] if errors else "no output")[:160]
 
 
-def _stream_is_playable(url: str) -> str:
+def _stream_is_playable(url: str, headers: dict[str, str] | None = None) -> str:
     """Range-probe a resolved stream, returning "" if it serves bytes or a short reason if not.
 
     A successful yt-dlp resolve does not mean the URL works: YouTube hands back throttled or
@@ -1914,8 +1920,9 @@ def _stream_is_playable(url: str) -> str:
     rather than mpv failing silently after the turn has already ended."""
     try:
         request = urllib.request.Request(url, headers={
-            "Range": f"bytes=0-{PROBE_BYTES - 1}",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            **(headers or {}),
+            "Range": f"bytes=0-{PROBE_BYTES - 1}",
         })
         with urllib.request.urlopen(request, timeout=15) as response:
             return "" if response.read(1) else "empty response"
@@ -1925,17 +1932,19 @@ def _stream_is_playable(url: str) -> str:
         return type(e).__name__
 
 
-def _resolve_youtube_stream(url: str) -> tuple[str, str, str]:
+def _resolve_youtube_stream(url: str) -> tuple[str, str, list[str], str]:
     """Resolve a YouTube URL to a stream that actually serves bytes.
 
-    Returns (stream_url, title, error). Tries each player client in turn — a 403 from one client
-    is routine and says nothing about the others."""
+    Returns (stream_url, title, headers, error), `headers` as "Name: value" lines for mpv. A stream
+    URL can be tied to the client that fetched it, so the headers yt-dlp says to send go with it:
+    to the probe here, and to mpv. Tries each player client in turn — a 403 from one client is
+    routine and says nothing about the others."""
     problems = []
     for client in YTDLP_CLIENTS:
         label = client or "default"
         try:
             result = _ytdlp(["-f", "bestaudio[ext=m4a]/bestaudio", "--print", "url",
-                             "--print", "%(title)s", "--no-playlist", url], client)
+                             "--print", "%(title)s", "--print", "%(http_headers)j", "--no-playlist", url], client)
         except subprocess.TimeoutExpired:
             problems.append(f"{label}: timed out")
             continue
@@ -1944,14 +1953,21 @@ def _resolve_youtube_stream(url: str) -> tuple[str, str, str]:
             continue
         lines = result.stdout.strip().splitlines()
         stream_url = lines[0]
-        rejected = _stream_is_playable(stream_url)
+        title = lines[1] if len(lines) > 1 else ""
+        try:
+            headers = json.loads(lines[2]) if len(lines) > 2 else {}
+            if not isinstance(headers, dict):
+                headers = {}
+        except ValueError:
+            headers = {}
+        rejected = _stream_is_playable(stream_url, headers)
         if rejected:
             problems.append(f"{label}: stream rejected ({rejected})")
             continue
         if client != YTDLP_CLIENTS[0]:
-            log(f"yt-dlp: '{YTDLP_CLIENTS[0]}' failed, fell back to '{label}'")
-        return stream_url, (lines[1] if len(lines) > 1 else ""), ""
-    return "", "", "; ".join(problems)
+            log(f"yt-dlp: '{YTDLP_CLIENTS[0] or 'default'}' failed, fell back to '{label}'")
+        return stream_url, title, [f"{name}: {value}" for name, value in headers.items()], ""
+    return "", "", [], "; ".join(problems)
 
 
 def _resolve_soundcloud_and_play(url: str, start_time: float, watch: _PlaybackWatch) -> str:
@@ -1982,7 +1998,7 @@ def _resolve_soundcloud_and_play(url: str, start_time: float, watch: _PlaybackWa
 def _resolve_youtube_and_play(url: str, start_time: float, watch: _PlaybackWatch) -> str:
     """Resolve a YouTube URL and enqueue it for playback. Returns "" on success, else the reason."""
     log("resolving youtube stream url...")
-    stream_url, resolved_title, error = _resolve_youtube_stream(url)
+    stream_url, resolved_title, headers, error = _resolve_youtube_stream(url)
     if error:
         log(f"yt-dlp could not resolve {url}: {error}")
         return error
@@ -1990,7 +2006,7 @@ def _resolve_youtube_and_play(url: str, start_time: float, watch: _PlaybackWatch
         watch.title = resolved_title
     _save_play_history(url, start_time, watch.title)
     log(f"streaming: {stream_url[:80]}...")
-    _player.cmd_queue.put(('play', stream_url, None, start_time, url, watch))
+    _player.cmd_queue.put(('play', stream_url, headers, start_time, url, watch))
     return ""
 
 
@@ -2286,7 +2302,7 @@ def resolve_url(url: str) -> str:
     """Resolve a URL to a direct streamable URL. For YouTube, uses yt-dlp. Other URLs pass through."""
     if "youtube.com" not in url and "youtu.be" not in url:
         return url
-    stream_url, _, error = _resolve_youtube_stream(url)
+    stream_url, _, _, error = _resolve_youtube_stream(url)
     if error:
         raise RuntimeError(error)
     return stream_url
