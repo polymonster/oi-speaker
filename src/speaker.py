@@ -2125,11 +2125,11 @@ def apply_audio_settings(config: dict):
     without a restart. mono_output applies to the next track, not the one already playing."""
     global _duck_volume, _mono_output
     audio_cfg = config.get("audio", {})
-    _duck_volume = max(0, min(100, int(audio_cfg.get("duck_volume", _duck_volume))))
+    _duck_volume = max(0, min(100, backends.number(audio_cfg.get("duck_volume"), _duck_volume, int, "audio.duck_volume", log)))
     _mono_output = bool(audio_cfg.get("mono_output", False))
     log(f"audio settings applied — duck_volume={_duck_volume} mono_output={_mono_output}")
     # play what we output to the XVF3800 too, so its echo canceller can take it out of the mic
-    level = max(0.0, min(1.0, float(audio_cfg.get("aec_reference_level", 1.0))))
+    level = max(0.0, min(1.0, backends.number(audio_cfg.get("aec_reference_level"), 1.0, float, "audio.aec_reference_level", log)))
     aec_reference.apply(bool(audio_cfg.get("aec_reference", False)), str(audio_cfg.get("aec_output_sink", "")),
                         log=log, level=level)
 
@@ -3113,12 +3113,12 @@ def start(peers=None):
 
     # vad / inference config
     inf = config.get("inference", {})
-    vad_threshold = float(inf.get("vad_threshold", 0.5))
-    vad_mic_gain = float(inf.get("vad_mic_gain", 1.0))
+    vad_threshold = backends.number(inf.get("vad_threshold"), 0.5, float, "inference.vad_threshold", log)
+    vad_mic_gain = backends.number(inf.get("vad_mic_gain"), 1.0, float, "inference.vad_mic_gain", log)
     vad_verbose = "--verbose" in sys.argv
     _voice_probe.mic_gain = vad_mic_gain  # match what the recording VAD hears, or the two disagree
     global _silence_timeout
-    _silence_timeout = float(inf.get("silence_timeout", _silence_timeout))
+    _silence_timeout = backends.number(inf.get("silence_timeout"), _silence_timeout, float, "inference.silence_timeout", log)
 
     # audio config
     if "--verbose" in sys.argv:
@@ -3208,7 +3208,7 @@ def main():
     from web import app
     with open("config.toml", "rb") as _f:
         _cfg = tomllib.load(_f)
-    _port = int(_cfg.get("network", {}).get("port", 8000))
+    _port = backends.number(_cfg.get("network", {}).get("port"), 8000, int, "network.port", log)
     uvicorn.run(app, host="0.0.0.0", port=_port)
     os._exit(0)
 

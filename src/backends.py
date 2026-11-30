@@ -76,3 +76,16 @@ def read_wav(data: bytes) -> tuple[np.ndarray, int]:
     """A 16 bit mono wav file as int16 audio and its sample rate."""
     with wave.open(io.BytesIO(data), "rb") as wf:
         return np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16), wf.getframerate()
+
+
+def number(value, default, kind=float, name: str = "", log=None):
+    """A numeric setting as `kind`, or `default` when it is blank or not a number. The settings tab
+    saves an emptied field as "", and a bad value there must not stop the speaker starting."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    try:
+        return kind(float(value)) if kind is int else kind(value)
+    except (TypeError, ValueError):
+        if log:
+            log(f"setting {name or '?'}: '{value}' is not a number, using {default}")
+        return default

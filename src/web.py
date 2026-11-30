@@ -123,7 +123,7 @@ async def lifespan(app: FastAPI):
         _cfg = tomllib.load(f)
     net = _cfg.get("network", {})
     my_name: str = net.get("name", "oi-speaker")
-    my_port: int = int(net.get("port", 8000))
+    my_port: int = backends.number(net.get("port"), 8000, int)
     my_ip: str = _local_ip()
 
     _zeroconf = AsyncZeroconf()
@@ -402,7 +402,7 @@ async def levels_enable(req: LevelsEnableRequest):
 async def status():
     with open(CONFIG_PATH, "rb") as f:
         _cfg = tomllib.load(f)
-    port = int(_cfg.get("network", {}).get("port", 8000))
+    port = backends.number(_cfg.get("network", {}).get("port"), 8000, int)
     return {
         "name": _cfg.get("network", {}).get("name", ""),
         "state": spk.ctx.speaker_state.value if spk.ctx else spk.SpeakerState.LISTEN_FOR_WAKE.value,
