@@ -2,6 +2,7 @@ __pycache__/
 models/piper/
 models/kokoro/
 models/chatterbox/
+models/openwakeword/prev/
 .credentials
 config.toml
 alarms.json

@@ -3,24 +3,21 @@
 Train a custom openwakeword model from your own audio clips.
 Skips all Piper/TTS synthetic generation — just uses your wav files directly.
 
-Usage:
-    python train_oi_speaker.py \
-        --pos ../oww-training/positive_samples \
-        --neg ../oww-training/negative_samples \
-        --model_name oi_speaker \
-        --output_dir oi_speaker_model \
-        --epochs 100 \
-        --batch_size 32
+Usage (from the repo root):
+    python training/oi-speaker.py \
+        --pos training/training_data/positive_samples \
+        --neg training/training_data/negative_samples \
+        --output_dir models/openwakeword
 
-Requirements (clean venv):
-    pip install numpy scipy scikit-learn onnxruntime torch onnx soundfile soxr
-    pip install -e /path/to/openWakeWord --no-deps
-    # Plus melspectrogram.onnx and embedding_model.onnx in openwakeword/resources/models/
+Requirements:
+    pip install -e ".[training]"
+    python -c "import openwakeword; openwakeword.utils.download_models()"  # melspectrogram + embedding models
 """
 
 import os
 import sys
 import glob
+import shutil
 import argparse
 import logging
 import numpy as np
@@ -183,9 +180,25 @@ def export_to_onnx(model, n_features, feature_dim, output_path):
         model, dummy_input, output_path,
         input_names=['x'], output_names=['output'],
         dynamic_axes={'x': {0: 'batch_size'}},
-        opset_version=12,
+        opset_version=18,  # the lowest the torch exporter implements, asking for less logs a failed downgrade
+        verbose=False,  # its progress lines print emoji, which crash a cp1252 windows console
     )
     logger.info(f"Exported ONNX model to {output_path}")
+
+
+def move_to_prev(output_dir, model_name):
+    """Move the existing model files (.onnx, .onnx.data, .pt) into output_dir/prev, replacing the last ones
+    there, so the new model goes straight in place and the old one is kept to compare against."""
+    old_files = glob.glob(os.path.join(output_dir, f'{model_name}.*'))
+    if not old_files:
+        return
+    prev_dir = os.path.join(output_dir, 'prev')
+    os.makedirs(prev_dir, exist_ok=True)
+    for f in glob.glob(os.path.join(prev_dir, f'{model_name}.*')):
+        os.remove(f)
+    for f in old_files:
+        shutil.move(f, prev_dir)
+    logger.info(f"Moved previous model to {prev_dir}")
 
 
 # ─── Main ───
@@ -196,7 +209,8 @@ def main():
     parser.add_argument('--neg', required=True)
     parser.add_argument('--clip_duration', type=float, default=1.28)
     parser.add_argument('--model_name', default='oi_speaker')
-    parser.add_argument('--output_dir', default='oi_speaker_model')
+    parser.add_argument('--output_dir', default='models/openwakeword',
+                        help='existing model here is moved to <output_dir>/prev first')
     parser.add_argument('--epochs', type=int, default=100)
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--lr', type=float, default=0.001)
@@ -351,12 +365,15 @@ def main():
     logger.info("Step 6: Exporting model")
     logger.info("=" * 60)
 
-    onnx_path = os.path.join(args.output_dir, f'{args.model_name}.onnx')
-    export_to_onnx(model, n_feature_frames, feature_dim, onnx_path)
+    move_to_prev(args.output_dir, args.model_name)
 
+    # save the weights first, so a failed onnx export doesn't throw away the training run
     torch_path = os.path.join(args.output_dir, f'{args.model_name}.pt')
     torch.save(model.state_dict(), torch_path)
     logger.info(f"Saved PyTorch model to {torch_path}")
+
+    onnx_path = os.path.join(args.output_dir, f'{args.model_name}.onnx')
+    export_to_onnx(model, n_feature_frames, feature_dim, onnx_path)
 
     # ── Step 7: Sanity check ──
     logger.info("=" * 60)

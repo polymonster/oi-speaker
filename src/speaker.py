@@ -1299,7 +1299,7 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
     return None  # sent to sleep, or the recording mode changed
 
 
-def _write_wav(audio: np.ndarray, sample_rate: int, filepath: str, gain: float = 4.0):
+def _write_wav(audio: np.ndarray, sample_rate: int, filepath: str, gain: float = 1.0):
     """Write int16 audio to a mono WAV file, applying an optional amplitude gain."""
     boosted = np.clip(audio.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
     with wave.open(filepath, 'wb') as wf:

@@ -9,6 +9,7 @@ Preprocess positive wake-word recordings:
 Usage:
     python preprocess-positives.py --input_dir raw/ --output_dir positives/
     python preprocess-positives.py --input raw/long_session.wav --output_dir positives/
+    python preprocess-positives.py --input_dir wakes/ --output_dir positives/ --tail_sec 2.0
 """
 
 import os
@@ -108,6 +109,9 @@ def trim_silence(audio, sr=16000, frame_ms=10, energy_threshold=200):
 
 def process_file(filepath, output_dir, args, file_index):
     audio = load_wav_16k_mono(filepath)
+    if args.tail_sec:
+        # on-device wake captures end at the trigger, so the wake word sits at the end of the buffer
+        audio = audio[-int(args.tail_sec * 16000):]
 
     regions = find_speech_regions(
         audio,
@@ -120,6 +124,11 @@ def process_file(filepath, output_dir, args, file_index):
     if not regions:
         print(f"  {os.path.basename(filepath)}: no speech detected, skipping")
         return 0
+
+    if args.tail_sec and len(regions) > 1:
+        # anything before the last region is earlier speech, or "oi" split from "speaker" by a long pause
+        print(f"  {os.path.basename(filepath)}: {len(regions)} regions in tail, keeping the last - check it")
+        regions = regions[-1:]
 
     saved = 0
     for i, (s, e) in enumerate(regions):
@@ -152,6 +161,9 @@ def main():
                         help="Discard clips shorter than this (default: 200ms)")
     parser.add_argument("--pad_ms", type=float, default=80,
                         help="Padding around each detected utterance (default: 80ms)")
+    parser.add_argument("--tail_sec", type=float, default=None,
+                        help="Only use the last N seconds of each file and keep the last utterance "
+                             "(for on-device wake captures, e.g. 2.0)")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)

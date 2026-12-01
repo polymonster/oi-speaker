@@ -1,15 +1,16 @@
 """Score distribution diagnostic for the wake word model.
 
-Scores are cached by model name so re-runs are instant.
+Scores are cached per model file (name + content hash) so re-runs are instant.
 Compare two models by passing --compare to overlay them on one plot.
 
 Usage:
     python training/diagnose.py
     python training/diagnose.py --model models/openwakeword/oi_speaker.onnx
-    python training/diagnose.py --model models/openwakeword/oi_speaker_v2.onnx --compare models/openwakeword/oi_speaker.onnx
+    python training/diagnose.py --model --compare models/openwakeword/prev/oi_speaker.onnx
 """
 
 import argparse
+import hashlib
 import os
 import glob
 import numpy as np
@@ -21,27 +22,35 @@ TARGET_SR = 16000
 CACHE_DIR = "training/scores/score_cache"
 
 
-def _cache_path(model_path: str, label: str) -> str:
+def _cache_name(model_path: str) -> str:
+    """Model name plus a hash of the file, so a retrained model, or the same name in prev/, gets its own cache."""
     name = os.path.splitext(os.path.basename(model_path))[0]
+    with open(model_path, "rb") as f:
+        digest = hashlib.md5(f.read()).hexdigest()[:8]
+    return f"{name}_{digest}"
+
+
+def _cache_path(model_path: str, label: str) -> str:
     os.makedirs(CACHE_DIR, exist_ok=True)
-    return os.path.join(CACHE_DIR, f"{name}_{label}.npy")
+    return os.path.join(CACHE_DIR, f"{_cache_name(model_path)}_{label}.npy")
 
 
 def _scores_csv_path(model_path: str, label: str) -> str:
-    name = os.path.splitext(os.path.basename(model_path))[0]
-    return os.path.join(CACHE_DIR, f"{name}_{label}_scores.csv")
+    return os.path.join(CACHE_DIR, f"{_cache_name(model_path)}_{label}_scores.csv")
 
 
 def score_clips(model, model_path: str, wav_dir: str, label: str) -> np.ndarray:
     """Return peak score per clip, loading from cache if available."""
     cache = _cache_path(model_path, label)
     csv_path = _scores_csv_path(model_path, label)
+    files = sorted(glob.glob(os.path.join(wav_dir, "*.wav")))
     if os.path.exists(cache):
         scores = np.load(cache)
-        print(f"  loaded {len(scores)} cached scores from {cache}")
-        return scores
+        if len(scores) == len(files):  # clips added or removed since
+            print(f"  loaded {len(scores)} cached scores from {cache}")
+            return scores
+        print(f"  cache {cache} is stale (clips changed), rescoring")
 
-    files = sorted(glob.glob(os.path.join(wav_dir, "*.wav")))
     if not files:
         print(f"  no wav files found in {wav_dir}")
         return np.array([])
@@ -126,7 +135,7 @@ def plot(results: list[tuple[str, np.ndarray, np.ndarray, float]]):
         ax.legend()
 
     plt.tight_layout()
-    name = results[0][0] if len(results) == 1 else "comparison"
+    name = os.path.splitext(os.path.basename(results[0][0]))[0] if len(results) == 1 else "comparison"
     out = os.path.join(CACHE_DIR, f"{name}_distribution.png")
     plt.savefig(out, dpi=150)
     print(f"plot saved to {out}")
@@ -164,7 +173,7 @@ def main():
     results = []
     for m in models:
         pos, neg = load_model_and_score(m, args.pos, args.neg, skip_pos=args.neg_only, skip_neg=args.pos_only)
-        name = os.path.splitext(os.path.basename(m))[0]
+        name = os.path.relpath(m, "models/openwakeword").replace("\\", "/")  # "oi_speaker.onnx" vs "prev/oi_speaker.onnx"
         print_stats(f"{name} positives", pos)
         print_stats(f"{name} negatives", neg)
         if len(pos) and len(neg):
@@ -180,4 +189,4 @@ def main():
 if __name__ == "__main__":
     main()
     
-# Scores are cached per model name in `training/score_cache/` so the negatives only need to run once per model.
+# Scores are cached per model file in `training/scores/score_cache/` so the negatives only need to run once per model.

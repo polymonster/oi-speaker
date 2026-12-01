@@ -404,18 +404,18 @@ journalctl -u oi-speaker@$USER -f
 
 ## Training
 
-Training of custom wake word is all located in this repo since the official training was fiddly to get working with dependendencies.
+Training of the custom wake word is all in this repo, since the official training was fiddly to get working with its dependencies. Commands run from the repo root.
 
 ### Additional Dependencies
-```bash
-pip install -e ".[training]"
-```
 
 ```bash
+pip install -e ".[training]"
+# or with cuda
 pip install -e ".[training,cuda]"
 ```
 
-Use Piper-TTS to generate random positive samples + add custom user generated ones.
+The trainer uses openWakeWord's feature models (melspectrogram, embedding), which come with the
+`download_models()` step in [Downloading Models](#downloading-models).
 
 ### Recording from the speaker
 
@@ -431,70 +431,59 @@ restart, so it can go on for an evening of TV and off again. Each mode saves wav
 
 The flags still work, and set the mode at start up when the setting is `off`. For a flag on a service, add it to `OI_SPEAKER_ARGS` in `~/.config/oi-speaker/env` and restart. To pull
 the clips back, run `python3 -m http.server 8080` in the repo on the speaker, then
-`python training/sync.py <speaker-ip>` here.
+`python training/sync.py <speaker-ip>` here. Sync skips files that already exist locally, so clear
+out clips on the speaker once they're sorted or they come back next time.
+
+False positives go straight into `training/training_data/negative_samples/`. Positives need preprocessing first (below).
 
 ### Generate Negative Samples
 
+Downloads LibriSpeech speech clips plus some noise/silence clips.
+
 ```bash
-python oi-speaker/training/download-negatives.py \
-    --output_dir oww-training/negative_samples \
+python training/download-negatives.py \
+    --output_dir training/training_data/negative_samples \
     --n_clips 3000 \
-    --clip_duration 1.0 \
     --cache_dir ~/librispeech_cache
 ```
 
 ### Generate Positive Samples
 
-```bash
-python training/generate-positives.py --count 200 --model .\models\piper\en_GB-northern_english_male-medium.onnx
-```
-
-### Setup python env:
+Piper TTS with randomised voice settings, to go alongside the recorded ones.
 
 ```bash
-python3.10 -m venv venv_clean
-source venv_clean/bin/activate
-pip install -e ".[training]"
+python training/generate-positives.py --count 200 --model models/piper/en_GB-northern_english_male-medium.onnx
 ```
 
-### Setup openWakeWord
+### Preprocess Recorded Positives
+
+The trainer wants one trimmed utterance per clip, so recordings go through `preprocess-positives.py` before
+they go in `positive_samples/`. It splits on silence and trims each utterance. Write to a temp folder and
+listen before copying across, as output files are named after the input and can overwrite.
 
 ```bash
-https://github.com/dscripka/openWakeWord
-cd openWakeWord
-# Install openwakeword itself (just the inference bits)
-pip install -e . --no-deps
+# recorded positives (one or more utterances per file)
+python training/preprocess-positives.py --input_dir training/training_data/recordings/positives --output_dir processed
+
+# wake captures: the wake word is at the end of the 4s buffer, so only look at the last 2s
+python training/preprocess-positives.py --input_dir training/training_data/recordings/positives --output_dir processed --tail_sec 2.0
 ```
 
-### Install onnx models in openWakeWord:
+If clips come out untrimmed, the background noise is above `--energy_threshold` (default 200): raise it to
+1000-3000. If "oi" and "speaker" get split apart, raise `--split_silence_ms` (default 400).
+
+### Kick off training
+
+Copy the old `oi_speaker.onnx` (and `.onnx.data`) aside first if you want to compare against it.
 
 ```bash
-mkdir -p openWakeWord/openwakeword/resources/models
-
-wget -O openWakeWord/openwakeword/resources/models/melspectrogram.onnx \
-    https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx
-
-wget -O openWakeWord/openwakeword/resources/models/embedding_model.onnx \
-    https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx
-
-ls -la openWakeWord/openwakeword/resources/models/
+python training/oi-speaker.py --pos training/training_data/positive_samples --neg training/training_data/negative_samples --output_dir models/openwakeword --model_name oi_speaker --epochs 100
 ```
 
-#### Kick off training
+### Diagnose
+
+Scores every clip and shows the positive/negative distributions. `--compare` overlays a second model.
 
 ```bash
-python oi-speaker/training/oi-speaker.py \
-    --positive_dir training/training_data/positive_samples \
-    --negative_dir training/training_data/negative_samples \
-    --model_name oi_speaker \
-    --epochs 100
+python training/diagnose.py --pos training/training_data/positive_samples --neg training/training_data/negative_samples --compare models/openwakeword/prev/oi_speaker.onnx
 ```
-
-#### Diagnose
-
-Script can be run to diagnose model performance
-
-```bash
-python training/diagnose.py --pos training/training_data/positive_samples_processed --neg training/training_data/negative_samples
-```
-
