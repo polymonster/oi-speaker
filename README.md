@@ -295,7 +295,13 @@ the request can be heard; if you ask for something else it rings on once the tur
 silences the alarm only, any music playing keeps going. A named timer or labelled alarm is
 announced by name after the first ring, and anything left ringing gives up after 10 minutes.
 
-The **alarms** tab of the web ui is the alarm clock: add alarms, set the time, a label, the days
+For exercise there is an interval timer: "twenty seconds on, ten off, eight rounds". It counts in
+with three beeps and a rising tone for **start**, then beeps three times before each change: a
+falling tone for **rest**, the rising one for the next start. After the last round it plays a short
+fanfare and says it's done. Music keeps playing under it. "Stop", or the header's stop button, ends
+it early. While it runs, the web ui header shows the phase, the round and the seconds left.
+
+The **time** tab of the web ui is the alarm clock: add alarms, set the time, a label, the days
 they repeat on (none for a one-off, which turns itself off once it has rung), the sound and whether
 snooze is allowed, and pick the sound timers ring with. Each sound can be previewed in the
 browser, and everything saves as you change it.

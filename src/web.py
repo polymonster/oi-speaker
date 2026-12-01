@@ -322,6 +322,7 @@ async def stop():
     """The header's stop button: the music and anything ringing."""
     spk.stop_playback()
     spk._alarms.stop()
+    spk._interval.stop()
     return {"ok": True}
 
 
@@ -330,7 +331,7 @@ async def stop():
 def controls():
     """What the header shows: volume, now playing and whether the speaker is asleep."""
     out = {"speaker": spk.ctx is not None, "asleep": spk.is_asleep(), "volume": None, "muted": None,
-           "now_playing": None}
+           "now_playing": None, "interval": spk._interval.status()}
     try:
         out["volume"], out["muted"] = spk._get_system_volume()
     except Exception:

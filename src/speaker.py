@@ -16,6 +16,7 @@ import itertools
 import tomllib
 import json
 import wave
+import tempfile
 import uvicorn
 import os
 import urllib.request
@@ -78,7 +79,7 @@ PLAY_HISTORY_PATH = HISTORY_DIR / "plays.jsonl"
 HISTORY_LOAD_LIMIT = 30  # messages loaded into context on startup
 API_HISTORY_LIMIT = 20  # api-format messages kept in the rolling context window
 MAX_TOOL_ROUNDS = 8  # backstop on the agent loop so no stop_reason can spin it forever
-TERMINAL_TOOLS = ("play_url", "play_library", "skip", "stop", "follow_on", "sleep")  # tools that end the turn once they succeed
+TERMINAL_TOOLS = ("play_url", "play_library", "skip", "stop", "follow_on", "sleep", "start_interval_timer")  # tools that end the turn once they succeed
 LLM_MAX_TOKENS = 4096  # thinking shares this budget, so it needs more room than the reply
 WEB_SEARCH_RESULTS = 5  # results returned by the local web_search fallback
 VOLUME_STEPS = 16  # notches from silent to full for change_volume, as on iOS
@@ -283,8 +284,21 @@ TOOLS = [
     },
     {
         "name": "list_timers",
-        "description": "List all active timers and their remaining time.",
+        "description": "List all active timers and their remaining time, including an interval timer's phase and round.",
         "input_schema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "start_interval_timer",
+        "description": "Start an interval (workout) timer for exercise: HIIT, tabata, circuits, 'twenty on, ten off for eight rounds'. It counts in 3-2-1 with beeps, then alternates work and rest for the given number of rounds, beeping 3-2-1 before each change, with a rising tone for start and a falling one for rest. Only one runs at a time; starting another replaces it. The stop tool stops it. Say a short confirmation like 'Eight rounds, twenty on, ten off.' in the same reply, before the call; the count-in starts once you have finished speaking.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "work_seconds": {"type": "integer", "description": "Length of each work interval in seconds"},
+                "rest_seconds": {"type": "integer", "description": "Length of the rest between rounds in seconds, 0 for none"},
+                "rounds": {"type": "integer", "description": "Number of work intervals"}
+            },
+            "required": ["work_seconds", "rest_seconds", "rounds"]
+        }
     },
     {
         "name": "set_alarm",
@@ -644,6 +658,148 @@ class _Alarms:
             return list(self._ringing)
 
 
+# interval timer tones, made once with numpy. start rises and rest falls, so the two can be told apart
+# without looking; the countdown ticks are pitched toward what is coming (high before start, low before rest)
+TONE_DIR = Path(tempfile.gettempdir()) / "oi-speaker-tones"
+TONE_RATE = 44100
+TONES = {
+    "tick_start": [(880, 0.12)],
+    "tick_rest": [(587, 0.12)],
+    "start": [(880, 0.12), (0, 0.04), (1320, 0.5)],
+    "rest": [(1320, 0.12), (0, 0.04), (660, 0.5)],
+    "done": [(1320, 0.1), (0, 0.06), (1320, 0.1), (0, 0.06), (1320, 0.1), (0, 0.06), (1760, 0.7)],
+}
+INTERVAL_LEAD_IN = 1.0  # seconds of quiet before the count-in, after the confirmation is spoken
+
+
+def _tone_path(name: str) -> str:
+    """A wav for one of TONES, written on first use. Sine notes with short fades, so no clicks."""
+    path = TONE_DIR / f"{name}.wav"
+    if not path.exists():
+        TONE_DIR.mkdir(parents=True, exist_ok=True)
+        parts = []
+        for freq, seconds in TONES[name]:
+            t = np.arange(int(seconds * TONE_RATE)) / TONE_RATE
+            note = np.sin(2 * np.pi * freq * t) if freq else np.zeros_like(t)
+            fade = min(len(t) // 4, int(0.008 * TONE_RATE))
+            if fade:
+                ramp = np.linspace(0.0, 1.0, fade)
+                note[:fade] *= ramp
+                note[-fade:] *= ramp[::-1]
+            parts.append(note)
+        audio = (np.concatenate(parts) * 0.5 * 32767).astype(np.int16)
+        _write_wav(audio, TONE_RATE, str(path), gain=1.0)
+    return str(path)
+
+
+class _Interval:
+    """One interval (workout) timer at a time: a count-in, then work and rest for a number of rounds,
+    with 3-2-1 beeps before every change. Runs on its own thread against the monotonic clock, so a
+    slow beep never pushes the rest of the schedule late."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop: threading.Event | None = None
+        self._phases: list[dict] = []  # {phase, round, start, end} in monotonic time, for status()
+        self._rounds = 0
+
+    @staticmethod
+    def _schedule(work: int, rest: int, rounds: int) -> tuple[list[tuple[float, str]], list[dict]]:
+        """(beeps as (offset, tone)), and the phases as offsets, for the whole session."""
+        beeps, phases = [], []
+
+        def countdown(end: float, after: float, tone: str):
+            for back in (3, 2, 1):
+                if end - back > after:  # a phase shorter than 3s just gets the beeps that fit
+                    beeps.append((end - back, tone))
+
+        t = 3.0
+        phases.append({"phase": "count in", "round": 1, "start": 0.0, "end": t})
+        beeps.extend([(0.0, "tick_start"), (1.0, "tick_start"), (2.0, "tick_start"), (t, "start")])
+        for r in range(1, rounds + 1):
+            end = t + work
+            phases.append({"phase": "work", "round": r, "start": t, "end": end})
+            last = r == rounds
+            if last:
+                countdown(end, t, "tick_rest")
+                beeps.append((end, "done"))
+            elif rest > 0:
+                countdown(end, t, "tick_rest")
+                beeps.append((end, "rest"))
+                rest_end = end + rest
+                phases.append({"phase": "rest", "round": r, "start": end, "end": rest_end})
+                countdown(rest_end, end, "tick_start")
+                beeps.append((rest_end, "start"))
+                end = rest_end
+            else:
+                countdown(end, t, "tick_start")  # no rest: straight into the next round
+                beeps.append((end, "start"))
+            t = end
+        return beeps, phases
+
+    def start(self, work: int, rest: int, rounds: int) -> str:
+        if work < 1 or rest < 0 or rounds < 1:
+            return "invalid interval: work needs at least 1 second, rest 0 or more, and at least 1 round"
+        if (work + rest) * rounds > 6 * 3600:
+            return "that interval timer would run over six hours, ask the user to check the numbers"
+        self.stop()
+        beeps, phases = self._schedule(work, rest, rounds)
+        stop = threading.Event()
+        origin = time.monotonic() + INTERVAL_LEAD_IN
+        with self._lock:
+            self._stop = stop
+            self._phases = [{**p, "start": origin + p["start"], "end": origin + p["end"]} for p in phases]
+            self._rounds = rounds
+        threading.Thread(target=self._run, args=(stop, origin, beeps, rounds), daemon=True).start()
+        total = int(phases[-1]["end"])
+        log(f"interval timer: {rounds} x {work}s work / {rest}s rest, {total // 60}m {total % 60}s")
+        return f"interval timer started: {rounds} rounds of {work}s work and {rest}s rest, {total // 60}m {total % 60}s in all"
+
+    def _run(self, stop: threading.Event, origin: float, beeps: list[tuple[float, str]], rounds: int):
+        player = mpv.MPV(vid=False, terminal=False, audio_channels="mono" if _mono_output else "auto-safe")
+        try:
+            for offset, tone in beeps:
+                if stop.wait(timeout=max(0.0, origin + offset - time.monotonic())):
+                    return
+                player.play(_tone_path(tone))
+            if not stop.wait(timeout=1.2):  # let the fanfare finish before speaking over it
+                log("interval timer: done")
+                _speak(f"Done, {rounds} round{'s' if rounds != 1 else ''}.")
+        except Exception as e:
+            log(f"interval timer error: {e}")
+        finally:
+            with self._lock:
+                if self._stop is stop:
+                    self._stop, self._phases = None, []
+            try:
+                player.terminate()
+            except Exception:
+                pass
+
+    def stop(self) -> bool:
+        """Stop the running interval timer. False if there wasn't one."""
+        with self._lock:
+            stop, self._stop, self._phases = self._stop, None, []
+        if stop is None:
+            return False
+        stop.set()
+        log("interval timer: stopped")
+        return True
+
+    def status(self) -> dict | None:
+        """The phase now, for the header and list_timers: {phase, round, rounds, remaining}."""
+        now = time.monotonic()
+        with self._lock:
+            if not self._phases:
+                return None
+            current = next((p for p in self._phases if now < p["end"]), self._phases[-1])
+            rounds = self._rounds
+        if now < current["start"]:  # the lead-in before the count-in
+            current = {**current, "phase": "count in"}
+        return {"phase": current["phase"], "round": current["round"], "rounds": rounds,
+                "remaining": max(0, int(math.ceil(current["end"] - max(now, current["start"]))))}
+
+
 class _SileroVAD:
     """Silero VAD via the silero-vad package — stateful, same is_speech() interface as webrtcvad."""
 
@@ -838,6 +994,7 @@ _silence_timeout: float = 1.6 # continuous silence that ends a recording, overri
 _perf_timer = _PerfTimer()
 _timers = _Timers()
 _alarms = _Alarms()
+_interval = _Interval()
 _clock: alarms.AlarmClock | None = None  # the saved clock alarms, built in start()
 
 # sleep: no wake word listening (the bulk of the idle cpu), mic closed, ring off. the web ui keeps
@@ -1194,11 +1351,16 @@ def _execute_tool(tool_name: str, tool_input: dict) -> tuple[str, SpeakerState |
         return skip(int(tool_input.get("steps", 1))), SpeakerState.RESET
     elif tool_name == "now_playing":
         return now_playing(), None
+    elif tool_name == "start_interval_timer":
+        return _interval.start(int(tool_input["work_seconds"]), int(tool_input["rest_seconds"]),
+                               int(tool_input["rounds"])), SpeakerState.RESET
     elif tool_name == "stop":
         # a ringing alarm is what "stop" means while there is one — the music carries on under it
         ringing = _alarms.stop()
         if ringing:
             return f"stopped alarm: {', '.join(ringing)}", SpeakerState.RESET
+        if _interval.stop():
+            return "stopped the interval timer", SpeakerState.RESET
         active_timers = _timers.keys()
         if active_timers:
             for name in active_timers:
@@ -2681,10 +2843,14 @@ def list_alarms() -> str:
 
 def list_timers() -> str:
     ringing = _alarms.keys()
-    if not _timers and not ringing:
+    interval = _interval.status()
+    if not _timers and not ringing and not interval:
         return "no active timers"
     now = time.time()
     parts = [f"{name}: ringing" for name in ringing]
+    if interval:
+        parts.append(f"interval timer: {interval['phase']}, round {interval['round']} of {interval['rounds']}, "
+                     f"{interval['remaining']}s left in this {interval['phase']}")
     for name, (_, end_time) in _timers.items():
         remaining = max(0, int(end_time - now))
         mins, secs = divmod(remaining, 60)

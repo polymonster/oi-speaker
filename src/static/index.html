@@ -30,6 +30,9 @@
   #now-playing { color: #555; font-size: 0.85em; margin-bottom: 12px; min-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #now-playing b { color: #afa; font-weight: normal; }
   #now-playing.asleep b { color: #7af; }
+  #now-playing b.interval-work { color: #fa7; }
+  #now-playing b.interval-rest { color: #7af; }
+  #now-playing b.interval-count-in { color: #eee; }
   /* wrap — six single-word buttons overflow a phone viewport, and body is overflow:hidden so
      anything past the right edge is clipped with no way to scroll to it */
   nav { display: flex; flex-wrap: wrap; gap: 6px 4px; margin-bottom: 12px; border-bottom: 1px solid #222; padding-bottom: 10px; }
@@ -1503,6 +1506,13 @@ async function syncSystem() {
 }
 
 // header controls
+let ivReadout = null;  // the interval timer's phase and when it ends, ticked locally
+setInterval(() => {
+  const el = document.getElementById('interval-readout');
+  if (!el || !ivReadout) return;
+  const left = Math.max(0, Math.ceil((ivReadout.deadline - Date.now()) / 1000));
+  el.textContent = `${ivReadout.label} · ${fmtTime(left)}`;
+}, 250);
 let ctlVolumeHeld = 0;  // until when the poll leaves the slider alone, so it doesn't jump under a drag
 let ctlVolumeSend = null;
 let ctlState = {};
@@ -1535,6 +1545,18 @@ function renderControls(d) {
   np.classList.toggle('asleep', !!d.asleep);
   np.replaceChildren();
   const b = document.createElement('b');
+  if (d.interval) {
+    // a workout glance: what phase, which round, how long left in it
+    const iv = d.interval;
+    const ib = document.createElement('b');
+    ib.id = 'interval-readout';
+    ib.className = 'interval-' + iv.phase.replace(' ', '-');
+    // counted down here between polls, which only come every 2s
+    ivReadout = { label: `${iv.phase} ${iv.round}/${iv.rounds}`, deadline: Date.now() + iv.remaining * 1000 };
+    ib.textContent = `${ivReadout.label} · ${fmtTime(iv.remaining)}`;
+    np.append(ib);
+    if (d.now_playing) np.append('   ');
+  }
   if (d.asleep) {
     b.textContent = 'asleep';
     np.append(b);
@@ -1547,7 +1569,7 @@ function renderControls(d) {
     if (p.queue) extra.push(p.queue);
     if (p.paused) extra.push('paused');
     if (extra.length) np.append('  ' + extra.join(' · '));
-  } else {
+  } else if (!d.interval) {
     np.textContent = 'nothing playing';
   }
   np.title = np.textContent;
