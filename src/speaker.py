@@ -2290,6 +2290,16 @@ def _aec_mode(audio_cfg: dict) -> str:
     return "xvf" if audio_cfg.get("aec_reference") else "off"
 
 
+def _input_rate(info) -> int:
+    """The rate to open a mic at. A sound server ("pulse", "default", pipewire) resamples properly
+    with a filter, so it is asked for the 16 kHz the wake word model wants. Our own linear resample
+    from 48 kHz aliases the top end down into the speech band, which the wake word is sensitive to.
+    A hardware device is opened at its own rate, which it may not be able to change."""
+    if any(n in str(info['name']).lower() for n in ("pulse", "pipewire", "default")):
+        return TARGET_SAMPLE_RATE
+    return int(info['default_samplerate'])
+
+
 # the mic the speak loop has open, by configured name. pipewire echo cancel needs the mic read through
 # its cancelled source instead of straight off the array, so switching mode reopens the stream
 _input_name: str | None = None
@@ -3019,7 +3029,7 @@ def _speak_loop(ctx):
               log(f"mic: no input device matching '{_input_name}', keeping the one open")
           else:
               ctx.audio_context.input_dev_index = int(info['index'])
-              ctx.audio_context.input_sample_rate = int(info['default_samplerate'])
+              ctx.audio_context.input_sample_rate = _input_rate(info)
               log(f"mic: now reading '{info['name']}' at {ctx.audio_context.input_sample_rate} Hz")
       with dev.InputStream(samplerate=ctx.audio_context.input_sample_rate, channels=1, dtype='int16', device=ctx.audio_context.input_dev_index) as stream:
         while not ctx.shutdown.is_set():
@@ -3353,7 +3363,7 @@ def start(peers=None):
         vad=_SileroVAD(threshold=vad_threshold, mic_gain=vad_mic_gain, verbose=vad_verbose),
         audio_context=AudioContext(
             input_dev_index=int(input_dev_info['index']),
-            input_sample_rate=int(input_dev_info['default_samplerate']),
+            input_sample_rate=_input_rate(input_dev_info),
             output_dev_index=int(output_dev_info['index']),
             output_sample_rate=int(output_dev_info['default_samplerate']),
         ),
