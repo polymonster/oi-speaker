@@ -66,14 +66,18 @@ output_device = "your-output-device"
 duck_volume = 0
 # Downmix playback to mono, for a device with a single speaker. Default: false.
 mono_output = false
-# Play everything to the XVF3800 as well as the output above, so the array's echo canceller can
-# remove the speaker's own music, radio and speech from the mic (fewer self-triggered wakes). Linux
-# with pulseaudio or pipewire-pulse only; builds a combined "oi_aec" sink and makes it the default.
-# output_device must be "pulse" or "default" for speech to go through it. Default: false.
-aec_reference = false
+# Echo cancellation, so the speaker's own music, radio and speech don't wake it. Linux with pipewire
+# (or pulseaudio) only. Default: "off".
+#   xvf       the XVF3800's canceller, fed a copy of everything played through a combined "oi_aec" sink
+#   pipewire  pipewire's WebRTC canceller on the Pi: plays through "oi_ec_sink", and the mic is read
+#             from "oi_ec_source" with the speaker taken out. Copes with the amp and the array being on
+#             different clocks, which the xvf mode can't
+# output_device must be "pulse" or "default" for speech to be cancelled too. Switching applies on
+# save, the mic is reopened between turns.
+aec_mode = "off"
 # Which sink people actually hear (part of its pactl name), when the default isn't it. Default: "".
 aec_output_sink = ""
-# How strong a copy the XVF3800 gets, 0-1 (1 = the full signal). Lower makes its echo suppressor
+# xvf mode: how strong a copy the XVF3800 gets, 0-1 (1 = the full signal). Lower makes its echo suppressor
 # less aggressive: less chopping of your voice, more of the music let through. Default: 1.0.
 aec_reference_level = 1.0
 

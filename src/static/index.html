@@ -674,6 +674,7 @@ async function loadSettings() {
 // settings that take one of a fixed set of values, shown as a dropdown rather than free text
 const FIXED_OPTIONS = {
   'training.record': ['off', 'wakes', 'false_positives', 'positives'],
+  'audio.aec_mode': ['off', 'xvf', 'pipewire'],
 };
 
 function renderObj(container, obj, path) {

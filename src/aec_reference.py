@@ -176,3 +176,137 @@ def apply(enabled: bool, output_sink: str = "", log=print, level: float = 1.0):
     except (subprocess.SubprocessError, OSError) as e:
         detail = getattr(e, "stderr", "") or e
         log(f"aec reference: pactl failed: {str(detail).strip()}")
+
+
+# --- PipeWire echo cancellation ------------------------------------------------------------------
+# The other way to cancel the speaker's own audio: PipeWire's echo-cancel module running the WebRTC
+# canceller on the Pi. Playback goes into its sink, which passes it on to the real output and keeps it
+# as the reference; the mic comes out of its source with that reference taken out. Unlike the XVF's
+# canceller it measures the delay between the two devices itself and follows their clocks drifting
+# apart, which is what the XVF's never managed with the HiFiBerry on a different clock.
+
+EC_MODULE = "module-echo-cancel"
+EC_SINK = "oi_ec_sink"
+EC_SOURCE = "oi_ec_source"
+# the canceller only: the XVF already does noise suppression and gain, and a second pass of either
+# changes how the wake word model hears things
+EC_AEC_ARGS = "webrtc.gain_control=false webrtc.noise_suppression=false webrtc.extended_filter=true"
+
+
+def _sources() -> list[str]:
+    return [line.split("\t")[1] for line in _pactl("list", "short", "sources").splitlines()
+            if "\t" in line and not line.split("\t")[1].endswith(".monitor")]
+
+
+def _ec_modules() -> list[tuple[str, str]]:
+    found = []
+    for line in _pactl("list", "short", "modules").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[1] == EC_MODULE and f"sink_name={EC_SINK}" in parts[2]:
+            found.append((parts[0], parts[2]))
+    return found
+
+
+def _arg(args: str, key: str) -> str | None:
+    for arg in args.split():
+        if arg.startswith(f"{key}="):
+            return arg[len(key) + 1:]
+    return None
+
+
+def _remove_pipewire(log):
+    global _output
+    modules = _ec_modules()
+    if not modules:
+        return
+    _output = None
+    restore_sink = next((_arg(args, "sink_master") for _, args in modules if _arg(args, "sink_master")), None)
+    restore_source = next((_arg(args, "source_master") for _, args in modules if _arg(args, "source_master")), None)
+    if restore_sink and _pactl("get-default-sink") == EC_SINK:
+        _pactl("set-default-sink", restore_sink)
+    if restore_source and _pactl("get-default-source") == EC_SOURCE:
+        _pactl("set-default-source", restore_source)
+    for module_id, _ in modules:
+        _pactl("unload-module", module_id)
+    log(f"pipewire echo cancel: off, default sink back to {restore_sink}")
+
+
+def _apply_pipewire(enabled: bool, output_sink: str, log):
+    global _output
+    if not enabled:
+        _remove_pipewire(log)
+        return
+    sinks, sources = _sinks(), _sources()
+    mic = next((s for s in sources if _is_xvf(s)), None)
+    if mic is None:
+        log("pipewire echo cancel: no XVF3800 mic source found, is the array plugged in? skipping")
+        return
+    modules = _ec_modules()
+    # the default is our own sink once we are up, so what we were playing to is the next best guess
+    previous = [m for _, args in modules if (m := _arg(args, "sink_master"))]
+    output = _pick_output([s for s in sinks if s != EC_SINK], output_sink, previous)
+    if output is None:
+        log(f"pipewire echo cancel: no output sink found{f' matching {output_sink!r}' if output_sink else ''}, skipping")
+        return
+
+    if len(modules) == 1 and _arg(modules[0][1], "sink_master") == output and _arg(modules[0][1], "source_master") == mic:
+        _output = output
+    else:
+        for module_id, _ in modules:
+            _pactl("unload-module", module_id)
+        base = [f"sink_name={EC_SINK}", f"source_name={EC_SOURCE}", f"sink_master={output}",
+                f"source_master={mic}", "aec_method=webrtc", "rate=48000", "channels=2"]
+        try:
+            _pactl("load-module", EC_MODULE, *base, f'aec_args="{EC_AEC_ARGS}"')
+        except subprocess.CalledProcessError:
+            # an older canceller that doesn't know one of the options: its defaults beat no canceller
+            log("pipewire echo cancel: webrtc options refused, loading with defaults")
+            _pactl("load-module", EC_MODULE, *base)
+        _output = output
+        log(f"pipewire echo cancel: on, playing to {output}, cancelling on {mic}")
+    # the reference is what goes into our sink, so that stays at 100% and the volume is set on the
+    # output after it, as with the xvf mode
+    level, muted = _volume(EC_SINK), _muted(EC_SINK)
+    if level != 100:
+        _pactl("set-sink-volume", output, f"{round(_volume(output) * level / 100)}%")
+        _pactl("set-sink-volume", EC_SINK, "100%")
+    if muted:
+        _pactl("set-sink-mute", output, "1")
+        _pactl("set-sink-mute", EC_SINK, "0")
+    if _pactl("get-default-sink") != EC_SINK:
+        _pactl("set-default-sink", EC_SINK)
+    if _pactl("get-default-source") != EC_SOURCE:
+        _pactl("set-default-source", EC_SOURCE)
+
+
+MODES = ("off", "xvf", "pipewire")
+
+
+def apply_mode(mode: str, output_sink: str = "", log=print, level: float = 1.0):
+    """Switch echo cancellation between off, the XVF3800's own canceller (fed a copy of the playback)
+    and PipeWire's. The mode not in use is torn down first, so the two never both hold the output."""
+    if mode not in MODES:
+        log(f"echo cancel: unknown mode '{mode}', expected one of {', '.join(MODES)}; leaving it off")
+        mode = "off"
+    if sys.platform != "linux" or not shutil.which("pactl"):
+        if mode != "off":
+            log("echo cancel: needs linux with pulseaudio or pipewire-pulse (pactl), skipping")
+        return
+    try:
+        if mode != "pipewire":
+            _apply_pipewire(False, output_sink, log)
+        if mode != "xvf":
+            apply(False, output_sink, log)
+        if mode == "xvf":
+            apply(True, output_sink, log, level)
+        elif mode == "pipewire":
+            _apply_pipewire(True, output_sink, log)
+    except (subprocess.SubprocessError, OSError) as e:
+        detail = getattr(e, "stderr", "") or e
+        log(f"echo cancel: pactl failed: {str(detail).strip()}")
+
+
+def input_device(mode: str, configured: str) -> str:
+    """The mic device the speaker should open: PipeWire's cancelled source under that mode (through
+    the "pulse" device, which follows the default source), else whatever is configured."""
+    return "pulse" if mode == "pipewire" else configured

@@ -198,46 +198,56 @@ if ring:
 The ring boots into rainbow and switches to DoA mode after ~2 seconds, so anything you set at
 startup should be set after that.
 
-## Echo Cancellation (XVF3800)
+## Echo Cancellation
 
-The XVF3800 cancels echo using whatever the host plays to it over USB as its reference. When the
-speaker plays through another device (eg. a HiFiBerry amp), the array never sees that audio. It
-then hears its own music, radio and speech like a voice in the room, and wakes itself. Turn on
-`aec_reference` to play everything to the array as well:
+So the speaker's own music, radio and speech don't wake it, pick an `aec_mode` in the settings tab
+(or `[audio]` in `config.toml`). It applies on save. Linux with pipewire (or pulseaudio) only:
 
 ```toml
 [audio]
-output_device = "pulse"    # or "default", so speech goes through the combined sink too
-aec_reference = true
+output_device = "pulse"    # or "default", so speech is cancelled too
+aec_mode = "pipewire"      # off, xvf or pipewire
 # aec_output_sink = "hifiberry"   # only if the default sink isn't the one you hear
 ```
 
-On start (and on each settings save) this loads a PulseAudio `module-combine-sink` named `oi_aec`
-over the real output and the XVF3800, and makes it the default sink. It works on pipewire-pulse
-too. The combine sink keeps the two clocks in step. The volume is applied
-after the split, on the real output only: `oi_aec` and the array stay at 100%, so the echo
-canceller always gets the full signal whatever the volume is. The array's 3.5mm jack also gets the audio, so
-leave it unplugged. Turning the option off removes the sink and restores the previous default.
-Linux only.
+Either mode only cancels what the speaker itself plays. A TV or another device in the room isn't
+part of it, so it still reaches the wake word model.
 
-This only cancels what the speaker itself plays. A TV or another device in the room isn't part of
-the reference, so it still reaches the wake word model.
+To hear how it fares, open the **timeline** tab, turn **capture on**, and press **listen**. It
+plays the last 30 seconds of mic audio exactly as the wake word model got it.
 
-To check it's working, play some music and run:
+### `pipewire`
 
-To find the reference delay that cancels the most, run this on the speaker while it plays music
-in a quiet room. It tries each `AUDIO_MGR_SYS_DELAY` and measures how much music is left in the
-mic:
+PipeWire's echo-cancel module runs the WebRTC canceller on the Pi. Everything plays into its
+`oi_ec_sink`, which passes it on to the real output and keeps it as the reference. The mic is
+read from its `oi_ec_source`, with that reference taken out. It measures the delay between the
+amp and the array itself, and follows their clocks drifting apart. Its own noise suppression and
+gain control are off, since the XVF3800 already does both. It costs a few percent of a Pi 5 core.
+
+In this mode the speaker reads the mic through the `pulse` device rather than straight off the
+array, whatever `input_device` says. Switching mode reopens the mic between turns.
+
+### `xvf`
+
+The XVF3800 cancels echo using whatever the host plays to it over USB. This mode builds a combined
+`oi_aec` sink that plays to both the real output and the array, and makes it the default. The
+array's 3.5mm jack also gets the audio, so leave it unplugged.
+
+The volume is set on the real output, after the split. `oi_aec` stays at 100%, and the array gets
+`aec_reference_level` (0-1). A lower level makes the array's echo suppressor less aggressive: it
+chops your voice less, and lets more of the music through. When the amp is on a different clock to
+the array, as a HiFiBerry is, the array's canceller doesn't lock on, and the suppressor does all
+the work.
+
+To check whether it locks on, play some music and run `xvf3800 AEC_AECCONVERGED` (1 once it has).
+To find the reference delay that cancels the most, run this while music plays in a quiet room:
 
 ```bash
 python tools/aec_sweep.py               # puts the original delay back afterwards
 python tools/aec_sweep.py --keep-best
 ```
 
-```bash
-xvf3800 AEC_AECCONVERGED     # 1 once the canceller has locked on to the reference
-pactl list short sinks       # oi_aec should be there, and be the default
-```
+The array's defaults, and how to put them back, are in `setup/xvf3800-defaults.md`.
 
 ## Downloading Models
 

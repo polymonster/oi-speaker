@@ -192,7 +192,7 @@ async def audio_devices():
 # key added after a box was set up is unreachable from the web UI — the only place to add it is the
 # config file the UI exists to avoid editing. surface these whether or not they are on disk; saving
 # writes them back. keep in step with apply_audio_settings()
-_AUDIO_DEFAULTS = {"duck_volume": 0, "mono_output": False, "aec_reference": False, "aec_output_sink": "", "aec_reference_level": 1.0}
+_AUDIO_DEFAULTS = {"duck_volume": 0, "mono_output": False, "aec_mode": "off", "aec_output_sink": "", "aec_reference_level": 1.0}
 
 @app.get("/settings")
 async def get_settings():
@@ -203,6 +203,10 @@ async def get_settings():
     transcribe.migrate_config(cfg)
     voice.migrate_config(cfg)
     audio = cfg.setdefault("audio", {})
+    # aec_reference (on/off for the xvf canceller) became aec_mode: off, xvf or pipewire
+    if "aec_reference" in audio:
+        legacy = audio.pop("aec_reference")
+        audio.setdefault("aec_mode", "xvf" if legacy else "off")
     for key, default in _AUDIO_DEFAULTS.items():
         audio.setdefault(key, default)
     cfg.setdefault("library", {}).setdefault("paths", [])

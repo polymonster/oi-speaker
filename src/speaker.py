@@ -1271,7 +1271,7 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
         buffer_chunks = int(buffer_duration / (WAKE_CHUNK / TARGET_SAMPLE_RATE))
         rolling_buffer = deque(maxlen=buffer_chunks)
 
-    while not _asleep.is_set() and not _record_changed.is_set():
+    while not _asleep.is_set() and not _record_changed.is_set() and not _input_reopen.is_set():
         audio_flat = _read_audio(stream, WAKE_CHUNK, sample_rate)
         if rolling_buffer is not None:
             rolling_buffer.append(audio_flat)
@@ -2282,6 +2282,20 @@ def resume_playback():
     _player.cmd_queue.put(('resume',))
 
 
+def _aec_mode(audio_cfg: dict) -> str:
+    """[audio] aec_mode, or the older aec_reference switch it replaced."""
+    mode = str(audio_cfg.get("aec_mode") or "").strip()
+    if mode:
+        return mode
+    return "xvf" if audio_cfg.get("aec_reference") else "off"
+
+
+# the mic the speak loop has open, by configured name. pipewire echo cancel needs the mic read through
+# its cancelled source instead of straight off the array, so switching mode reopens the stream
+_input_name: str | None = None
+_input_reopen = threading.Event()
+
+
 def apply_audio_settings(config: dict):
     """Apply the [audio] settings that can change at runtime, so a config save takes effect
     without a restart. mono_output applies to the next track, not the one already playing."""
@@ -2290,10 +2304,18 @@ def apply_audio_settings(config: dict):
     _duck_volume = max(0, min(100, backends.number(audio_cfg.get("duck_volume"), _duck_volume, int, "audio.duck_volume", log)))
     _mono_output = bool(audio_cfg.get("mono_output", False))
     log(f"audio settings applied — duck_volume={_duck_volume} mono_output={_mono_output}")
-    # play what we output to the XVF3800 too, so its echo canceller can take it out of the mic
+    # echo cancellation: off, the XVF3800's own (fed a copy of what we play) or pipewire's
+    global _input_name
+    mode = _aec_mode(audio_cfg)
     level = max(0.0, min(1.0, backends.number(audio_cfg.get("aec_reference_level"), 1.0, float, "audio.aec_reference_level", log)))
-    aec_reference.apply(bool(audio_cfg.get("aec_reference", False)), str(audio_cfg.get("aec_output_sink", "")),
-                        log=log, level=level)
+    aec_reference.apply_mode(mode, str(audio_cfg.get("aec_output_sink", "")), log=log, level=level)
+    wanted = aec_reference.input_device(mode, str(audio_cfg.get("input_device", "")))
+    if _input_name is not None and wanted != _input_name:
+        log(f"mic: switching to '{wanted}' for echo cancel mode {mode}")
+        _input_name = wanted
+        _input_reopen.set()
+    elif _input_name is None:
+        _input_name = wanted
 
 
 def set_record_mode(mode: str):
@@ -2989,8 +3011,20 @@ def _speak_loop(ctx):
     transcribed_request = ""
     onset_remaining = ONSET_TIMEOUT
     followup = False  # a turn re-entered via follow_on or an interrupt already has full context
-    with dev.InputStream(samplerate=ctx.audio_context.input_sample_rate, channels=1, dtype='int16', device=ctx.audio_context.input_dev_index) as stream:
+    while not ctx.shutdown.is_set():
+      if _input_reopen.is_set():
+          _input_reopen.clear()
+          info = _get_audio_device_index(_input_name)
+          if info is None:
+              log(f"mic: no input device matching '{_input_name}', keeping the one open")
+          else:
+              ctx.audio_context.input_dev_index = int(info['index'])
+              ctx.audio_context.input_sample_rate = int(info['default_samplerate'])
+              log(f"mic: now reading '{info['name']}' at {ctx.audio_context.input_sample_rate} Hz")
+      with dev.InputStream(samplerate=ctx.audio_context.input_sample_rate, channels=1, dtype='int16', device=ctx.audio_context.input_dev_index) as stream:
         while not ctx.shutdown.is_set():
+            if ctx.speaker_state == SpeakerState.LISTEN_FOR_WAKE and _input_reopen.is_set():
+                break  # a different mic for the new echo cancel mode: reopen between turns
             if ctx.speaker_state == SpeakerState.LISTEN_FOR_WAKE:
                 ring_startup_stop()  # no-op once the first wake loop has stopped it
                 ring_off(ctx)
@@ -3292,18 +3326,19 @@ def start(peers=None):
     audio_cfg = config["audio"]
     apply_audio_settings(config)
     apply_training_settings(config)
-    input_dev_info = _get_audio_device_index(audio_cfg["input_device"])
+    input_dev_info = _get_audio_device_index(_input_name or audio_cfg["input_device"])
     output_dev_info = _get_audio_device_index(audio_cfg["output_device"])
     for kind, info in (("input", input_dev_info), ("output", output_dev_info)):
         if info is None:
             # a bare TypeError on startup says nothing; name what was asked for and what is there
             available = enumerate_audio_devices()[f"{kind}s"]
-            raise RuntimeError(f"no {kind} device matching '{audio_cfg[f'{kind}_device']}' in config.toml [audio] "
+            asked = (_input_name or audio_cfg["input_device"]) if kind == "input" else audio_cfg["output_device"]
+            raise RuntimeError(f"no {kind} device matching '{asked}' in config.toml [audio] "
                                f"{kind}_device. available {kind}s: {available}")
-    if audio_cfg.get("aec_reference") and not any(n in output_dev_info['name'].lower() for n in ("pulse", "pipewire", "default")):
+    if _aec_mode(audio_cfg) != "off" and not any(n in output_dev_info['name'].lower() for n in ("pulse", "pipewire", "default")):
         # mpv follows the default sink, but sounddevice opens this device directly
-        log(f"aec reference: output_device '{output_dev_info['name']}' bypasses the combined sink, so speech "
-            "won't be cancelled — set output_device to \"pulse\" or \"default\"")
+        log(f"echo cancel: output_device '{output_dev_info['name']}' bypasses it, so speech won't be cancelled "
+            "— set output_device to \"pulse\" or \"default\"")
 
     ctx = SpeakerContext(
         system=system,
