@@ -140,6 +140,26 @@
   .tl-mark-kind { width: 9em; flex-shrink: 0; }
   .tl-mark-text { color: #888; word-break: break-word; }
 
+  /* diagnostics: timeline, console and recordings on one scrolling page */
+  #timeline { overflow-y: auto; overflow-x: hidden; }
+  #timeline > * { flex-shrink: 0; }  /* the page scrolls; nothing in it gets squashed to fit */
+  #timeline #tl-markers { flex: none; height: 180px; }
+  #timeline #console-log { flex: none; height: 300px; }
+  #rec-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+  #rec-toolbar button { background: none; border: 1px solid #333; color: #555; padding: 4px 10px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.85em; }
+  #rec-toolbar button:hover, #rec-toolbar button.on { border-color: #555; color: #eee; }
+  #rec-count { color: #555; font-size: 0.8em; margin-left: auto; }
+  #rec-list { border: 1px solid #222; padding: 4px 10px; margin-bottom: 16px; font-size: 0.85em; }
+  .rec-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid #1a1a1a; }
+  .rec-row:last-child { border-bottom: none; }
+  .rec-when { color: #888; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rec-len { color: #555; width: 3.5em; text-align: right; flex-shrink: 0; }
+  .rec-row button { background: none; border: 1px solid #333; color: #888; padding: 3px 8px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.85em; flex-shrink: 0; }
+  .rec-row button:hover { border-color: #555; color: #eee; }
+  .rec-row button.on { border-color: #afa; color: #afa; }
+  .rec-row button.del:hover { border-color: #f66; color: #f66; }
+  .rec-empty { color: #444; padding: 8px 0; }
+
   /* alarms */
   #alarms { overflow-y: auto; overflow-x: hidden; }
   .alarm-card { border: 1px solid #222; padding: 12px 14px; margin-bottom: 10px; }
@@ -181,6 +201,7 @@
     #alarms { overflow-y: visible; }
     #tl-canvas { height: 280px; }
     #tl-markers { height: 240px; flex: none; }
+    #timeline #console-log { height: 360px; }
   }
 </style>
 </head>
@@ -199,10 +220,9 @@
   <button class="active" onclick="show('chat', this)">chat</button>
   <button onclick="show('alarms', this)">time</button>
   <button onclick="show('settings', this)">settings</button>
-  <button onclick="show('console', this)">console</button>
   <button onclick="show('speakers', this)">speakers</button>
   <button onclick="show('history', this)">history</button>
-  <button onclick="show('timeline', this)">timeline</button>
+  <button onclick="show('timeline', this)">diagnostics</button>
 </nav>
 
 <section id="chat" class="active">
@@ -213,16 +233,6 @@
   </form>
   <div id="sys-stats"></div>
   <div id="version"></div>
-</section>
-
-<section id="console">
-  <div id="console-toolbar">
-    <button onclick="clearConsole()">clear</button>
-    <label style="color:#555;font-size:0.85em;cursor:pointer;">
-      <input type="checkbox" id="autoscroll" checked style="margin-right:4px;">auto-scroll
-    </label>
-  </div>
-  <div id="console-log"></div>
 </section>
 
 <section id="speakers">
@@ -249,6 +259,25 @@
   </div>
   <canvas id="tl-canvas"></canvas>
   <div id="tl-markers"></div>
+
+  <div class="section-header">console</div>
+  <div id="console-toolbar">
+    <button onclick="clearConsole()">clear</button>
+    <label style="color:#555;font-size:0.85em;cursor:pointer;">
+      <input type="checkbox" id="autoscroll" checked style="margin-right:4px;">auto-scroll
+    </label>
+  </div>
+  <div id="console-log"></div>
+
+  <div class="section-header">recordings</div>
+  <div id="rec-toolbar">
+    <button class="rec-kind on" data-kind="wakes" onclick="setRecKind('wakes', this)">wakes</button>
+    <button class="rec-kind" data-kind="false_positives" onclick="setRecKind('false_positives', this)">false positives</button>
+    <button class="rec-kind" data-kind="positives" onclick="setRecKind('positives', this)">positives</button>
+    <button onclick="loadRecordings()">refresh</button>
+    <span id="rec-count"></span>
+  </div>
+  <div id="rec-list"></div>
 </section>
 
 <section id="alarms">
@@ -301,7 +330,7 @@ function show(id, btn) {
   if (id === 'settings') loadSettings();
   if (id === 'alarms') loadAlarms(); else stopPreview();
   if (id === 'history') loadPlayHistory();
-  if (id === 'timeline') startTimeline(); else stopTimeline();
+  if (id === 'timeline') { startTimeline(); loadRecordings(); } else { stopTimeline(); stopRecording(); }
 }
 
 // chat
@@ -1095,6 +1124,121 @@ async function syncConsole() {
     }
     if (autoscroll) el.scrollTop = el.scrollHeight;
   } catch {}
+}
+
+// recordings, under diagnostics: the training clips on the speaker, to play and sort by ear
+const REC_KINDS = { wakes: 'wakes', false_positives: 'false positives', positives: 'positives' };
+const REC_LIMIT = 200;
+let recKind = 'wakes';
+let recAudio = null;
+let recPlayingBtn = null;
+
+function setRecKind(kind, btn) {
+  recKind = kind;
+  document.querySelectorAll('.rec-kind').forEach(b => b.classList.toggle('on', b === btn));
+  loadRecordings();
+}
+
+function stopRecording() {
+  if (recAudio) { recAudio.pause(); recAudio = null; }
+  if (recPlayingBtn) { recPlayingBtn.classList.remove('on'); recPlayingBtn.textContent = 'play'; recPlayingBtn = null; }
+}
+
+function playRecording(name, btn) {
+  const same = recPlayingBtn === btn;
+  stopRecording();
+  if (same) return;  // a second press stops it
+  recAudio = new Audio(`/recordings/${recKind}/${encodeURIComponent(name)}`);
+  recPlayingBtn = btn;
+  btn.classList.add('on');
+  btn.textContent = 'stop';
+  recAudio.onended = recAudio.onerror = stopRecording;
+  recAudio.play();
+}
+
+function clipWhen(clip) {
+  // named by the millisecond they were saved at; fall back to the file time for anything else
+  const ms = /^\d{12,}/.test(clip.name) ? Number(clip.name.split(/[._]/)[0]) : clip.mtime * 1000;
+  return new Date(ms).toLocaleString();
+}
+
+async function moveRecording(name, to, row) {
+  stopRecording();
+  const res = await fetch(`/recordings/${recKind}/${encodeURIComponent(name)}/move`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to })
+  });
+  if (res.ok) { row.remove(); bumpRecCount(-1); }
+}
+
+async function deleteRecording(name, row) {
+  if (!confirm(`delete ${name}?`)) return;
+  stopRecording();
+  const res = await fetch(`/recordings/${recKind}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (res.ok) { row.remove(); bumpRecCount(-1); }
+}
+
+let recTotal = 0;
+function bumpRecCount(by) {
+  recTotal += by;
+  document.getElementById('rec-count').textContent = `${recTotal} clip${recTotal === 1 ? '' : 's'}`;
+}
+
+async function loadRecordings() {
+  const list = document.getElementById('rec-list');
+  stopRecording();
+  let folder;
+  try {
+    const res = await fetch(`/recordings?kind=${recKind}&limit=${REC_LIMIT}`);
+    if (!res.ok) throw new Error(res.status);
+    folder = (await res.json())[recKind];
+  } catch (e) {
+    list.innerHTML = '<div class="rec-empty">recordings unavailable</div>';
+    return;
+  }
+  recTotal = folder.total;
+  bumpRecCount(0);
+  list.replaceChildren();
+  if (!folder.clips.length) {
+    list.innerHTML = '<div class="rec-empty">nothing recorded here yet. turn it on under settings, training → record</div>';
+    return;
+  }
+  for (const clip of folder.clips) {
+    const row = document.createElement('div');
+    row.className = 'rec-row';
+    const when = document.createElement('span');
+    when.className = 'rec-when';
+    when.textContent = clipWhen(clip);
+    when.title = clip.name;
+    const len = document.createElement('span');
+    len.className = 'rec-len';
+    len.textContent = clip.seconds != null ? `${clip.seconds.toFixed(1)}s` : '';
+    const play = document.createElement('button');
+    play.textContent = 'play';
+    play.onclick = () => playRecording(clip.name, play);
+    row.append(when, len, play);
+    // sort into the other folders: a wake is either a real one or a false one
+    for (const [kind, label] of Object.entries(REC_KINDS)) {
+      if (kind === recKind || kind === 'wakes') continue;
+      const mv = document.createElement('button');
+      mv.textContent = `→ ${label.replace('false positives', 'false')}`;
+      mv.title = `move to ${label}`;
+      mv.onclick = () => moveRecording(clip.name, kind, row);
+      row.append(mv);
+    }
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.textContent = '✕';
+    del.title = 'delete';
+    del.onclick = () => deleteRecording(clip.name, row);
+    row.append(del);
+    list.append(row);
+  }
+  if (folder.total > folder.clips.length) {
+    const more = document.createElement('div');
+    more.className = 'rec-empty';
+    more.textContent = `showing the newest ${folder.clips.length} of ${folder.total}`;
+    list.append(more);
+  }
 }
 
 // play history tab

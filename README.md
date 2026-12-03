@@ -213,7 +213,7 @@ aec_mode = "pipewire"      # off, xvf or pipewire
 Either mode only cancels what the speaker itself plays. A TV or another device in the room isn't
 part of it, so it still reaches the wake word model.
 
-To hear how it fares, open the **timeline** tab, turn **capture on**, and press **listen**. It
+To hear how it fares, open the **diagnostics** tab, turn **capture on**, and press **listen**. It
 plays the last 30 seconds of mic audio exactly as the wake word model got it.
 
 ### `pipewire`
@@ -439,9 +439,16 @@ restart, so it can go on for an evening of TV and off again. Each mode saves wav
 | `false_positives` | `--record-negatives` | `false_positives/` | doesn't answer, every wake is taken to be false. For leaving on with the TV or radio going |
 | `positives` | `--record-positives` | `positives/` | records each utterance it hears, no wake word needed |
 
-The flags still work, and set the mode at start up when the setting is `off`. For a flag on a service, add it to `OI_SPEAKER_ARGS` in `~/.config/oi-speaker/env` and restart. To pull
-the clips back, run `python3 -m http.server 8080` in the repo on the speaker, then
-`python training/sync.py <speaker-ip>` here. Sync skips files that already exist locally, so clear
+The flags still work, and set the mode at start up when the setting is `off`. For a flag on a service, add it to `OI_SPEAKER_ARGS` in `~/.config/oi-speaker/env` and restart. 
+
+The **diagnostics** tab lists the recordings under the console. Play each one, and sort a wake
+into positives or false positives, or delete it, as you go. To copy them all to another machine
+for training, run this there. It fetches through the speaker's web server, and only what is new:
+
+```bash
+python training/sync.py <speaker-ip>
+python training/sync.py <speaker-ip> --kinds positives false_positives
+``` Sync skips files that already exist locally, so clear
 out clips on the speaker once they're sorted or they come back next time.
 
 False positives go straight into `training/training_data/negative_samples/`. Positives need preprocessing first (below).

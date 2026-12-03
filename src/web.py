@@ -1,4 +1,7 @@
 import asyncio
+import wave
+import os
+import re
 import io
 import struct
 import sys
@@ -303,6 +306,82 @@ async def get_alarms():
 async def update_alarms(data: dict[str, Any] = Body(...)):
     """The whole list as the alarms page edited it. Returns it as stored, with ids filled in."""
     return _clock().replace(data)
+
+
+# training recordings: listed, played, sorted and fetched from here, so neither the web ui nor
+# training/sync.py needs a second server on the speaker
+_CLIP_NAME = re.compile(r"^[\w.-]+\.wav$")
+
+
+def _clip_path(kind: str, name: str) -> Path:
+    """The file for a recording, refusing anything outside the recordings folders."""
+    folder = spk.RECORD_DIRS.get(kind)
+    if folder is None or not _CLIP_NAME.match(name):
+        raise HTTPException(status_code=404, detail="no such recording")
+    root = Path(folder).resolve()
+    path = (root / name).resolve()
+    if path.parent != root:
+        raise HTTPException(status_code=404, detail="no such recording")
+    return path
+
+
+def _clip_seconds(path: Path) -> float | None:
+    try:
+        with wave.open(str(path)) as w:
+            return round(w.getnframes() / w.getframerate(), 2)
+    except (OSError, wave.Error, ZeroDivisionError):
+        return None
+
+
+@app.get("/recordings")
+def recordings(kind: str = "", limit: int = 0):
+    """{kind: [{name, bytes, seconds, mtime}]}, newest first. `kind` narrows it to one folder, `limit`
+    to the newest few (0 for all, which is what sync wants)."""
+    out = {}
+    for k, folder in spk.RECORD_DIRS.items():
+        if kind and k != kind:
+            continue
+        root = Path(folder)
+        files = sorted((p for p in root.glob("*.wav") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True) \
+            if root.is_dir() else []
+        total = len(files)
+        if limit > 0:
+            files = files[:limit]
+        out[k] = {"total": total, "clips": [{"name": p.name, "bytes": p.stat().st_size, "mtime": int(p.stat().st_mtime),
+                                            "seconds": _clip_seconds(p)} for p in files]}
+    return out
+
+
+@app.get("/recordings/{kind}/{name}")
+def recording(kind: str, name: str):
+    path = _clip_path(kind, name)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="no such recording")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+class MoveRequest(BaseModel):
+    to: str
+
+
+@app.post("/recordings/{kind}/{name}/move")
+def move_recording(kind: str, name: str, req: MoveRequest):
+    """Sort a clip into another folder, eg. a wake into positives or false_positives."""
+    src = _clip_path(kind, name)
+    dst = _clip_path(req.to, name)
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="no such recording")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(src, dst)
+    return {"ok": True, "kind": req.to, "name": name}
+
+
+@app.delete("/recordings/{kind}/{name}")
+def delete_recording(kind: str, name: str):
+    path = _clip_path(kind, name)
+    if path.is_file():
+        path.unlink()
+    return {"ok": True}
 
 
 @app.get("/library")
