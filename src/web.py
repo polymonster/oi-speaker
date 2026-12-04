@@ -402,7 +402,7 @@ async def library_rescan():
 
 @app.post("/stop")
 async def stop():
-    """The header's stop button: the music and anything ringing."""
+    """The player bar's stop button: the music and anything ringing."""
     spk.stop_playback()
     spk._alarms.stop()
     spk._interval.stop()
@@ -412,7 +412,7 @@ async def stop():
 # plain defs from here: reading and setting the volume shells out (pactl, osascript) or talks COM
 @app.get("/controls")
 def controls():
-    """What the header shows: volume, now playing and whether the speaker is asleep."""
+    """What the player bar shows: volume, now playing and whether the speaker is asleep."""
     out = {"speaker": spk.ctx is not None, "asleep": spk.is_asleep(), "volume": None, "muted": None,
            "now_playing": None, "interval": spk._interval.status()}
     try:
@@ -424,6 +424,30 @@ def controls():
     except Exception:
         pass
     return out
+
+
+class PauseRequest(BaseModel):
+    paused: bool
+
+
+@app.post("/pause")
+async def pause(req: PauseRequest):
+    """The player bar's play / pause button."""
+    if req.paused:
+        spk.pause_playback()
+    else:
+        spk.resume_playback()
+    return {"ok": True}
+
+
+class SkipRequest(BaseModel):
+    steps: int
+
+
+@app.post("/skip")
+async def skip(req: SkipRequest):
+    """The player bar's previous / next buttons."""
+    return {"result": spk.skip(req.steps)}
 
 
 class VolumeRequest(BaseModel):

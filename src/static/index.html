@@ -17,22 +17,37 @@
   h1 { color: #eee; font-size: 1.2em; margin: 16px 0 2px; }
   #host-ip { color: #333; font-size: 0.9em; margin-bottom: 12px; }
 
-  /* header controls */
-  #controls { display: none; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-  #controls.on { display: flex; }
-  #controls button { background: none; border: 1px solid #333; color: #888; padding: 6px 12px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.85em; }
-  #controls button:hover { border-color: #555; color: #eee; }
-  #ctl-mute.on { border-color: #fa7; color: #fa7; }
-  #ctl-sleep.on { border-color: #7af; color: #7af; }
-  #ctl-volume { flex: 1; min-width: 100px; max-width: 260px; accent-color: #afa; cursor: pointer; }
+  /* player bar, fixed to the bottom of the screen */
+  #player { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 100; background: #161616; border-top: 1px solid #222; }
+  body.has-player #player { display: block; }
+  body.has-player { padding-bottom: 64px; }
+  #np-progress { height: 2px; background: #1e1e1e; }
+  #np-progress-fill { height: 100%; width: 0; background: #afa; transition: width 0.25s linear; }
+  #player-main { display: flex; align-items: center; gap: 4px; max-width: 760px; margin: 0 auto; padding: 8px 12px 10px; }
+  #np-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; margin-right: 4px; }
+  #np-title, #np-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #np-title { color: #afa; font-size: 0.85em; }
+  #np-title.idle { color: #555; }
+  #np-title.asleep { color: #7af; }
+  #np-sub { color: #555; font-size: 0.7em; min-height: 1.2em; }
+  .interval-work { color: #fa7; }
+  .interval-rest { color: #7af; }
+  .interval-count-in { color: #eee; }
+  .pb { background: none; border: none; color: #888; cursor: pointer; padding: 6px; line-height: 0; flex-shrink: 0; }
+  .pb svg { width: 20px; height: 20px; display: block; }
+  .pb:not(:disabled):hover { color: #eee; }
+  .pb:disabled { opacity: 0.25; cursor: default; }
+  #pb-play { color: #eee; }
+  #pb-play svg { width: 24px; height: 24px; }
+  #pb-vol.muted, #pb-mute.muted { color: #fa7; }
+  #pb-sleep.on { color: #7af; }
+  .pb-sep { width: 1px; height: 22px; background: #2a2a2a; margin: 0 4px; flex-shrink: 0; }
+  #vol-wrap { position: relative; flex-shrink: 0; }
+  #vol-pop { display: none; position: absolute; bottom: calc(100% + 12px); right: -40px; background: #161616; border: 1px solid #2a2a2a; padding: 10px 12px; align-items: center; gap: 10px; }
+  #vol-pop.on { display: flex; }
+  #ctl-volume { width: 140px; accent-color: #afa; cursor: pointer; }
   #ctl-volume.muted { accent-color: #555; }
-  #ctl-vol-val { color: #555; font-size: 0.85em; min-width: 3.2em; }
-  #now-playing { color: #555; font-size: 0.85em; margin-bottom: 12px; min-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #now-playing b { color: #afa; font-weight: normal; }
-  #now-playing.asleep b { color: #7af; }
-  #now-playing b.interval-work { color: #fa7; }
-  #now-playing b.interval-rest { color: #7af; }
-  #now-playing b.interval-count-in { color: #eee; }
+  #ctl-vol-val { color: #555; font-size: 0.75em; min-width: 3.2em; text-align: right; }
   /* wrap — six single-word buttons overflow a phone viewport, and body is overflow:hidden so
      anything past the right edge is clipped with no way to scroll to it */
   nav { display: flex; flex-wrap: wrap; gap: 6px 4px; margin-bottom: 12px; border-bottom: 1px solid #222; padding-bottom: 10px; }
@@ -62,11 +77,11 @@
   #chat-input:focus { border-color: #555; }
   .send-btn { background: #222; border: 1px solid #444; color: #eee; padding: 10px 18px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 1em; }
   .send-btn:hover { background: #2a2a2a; }
-  #sys-stats { color: #555; font-size: 0.8em; margin-top: 14px; padding-bottom: 8px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  #sys-stats { color: #555; font-size: 0.8em; display: flex; flex-wrap: wrap; gap: 4px 16px; }
   #sys-stats b { color: #888; font-weight: normal; }
   #sys-stats .warn { color: #fa7; }
   #sys-stats .err { color: #f66; }
-  #version { color: #333; font-size: 0.8em; padding-bottom: 16px; }
+  #version { color: #333; font-size: 0.8em; margin: 4px 0 12px; }
 
   /* settings */
   #settings { overflow-y: auto; overflow-x: hidden; }
@@ -99,17 +114,18 @@
   .extra-btn:hover { color: #888; }
   .add-btn { background: none; border: 1px solid #333; color: #555; padding: 8px 14px; cursor: pointer; font-family: 'Cousine', monospace; margin-top: 4px; }
   .add-btn:hover { border-color: #555; color: #eee; }
-  #save-btn { background: #222; border: 1px solid #444; color: #eee; padding: 10px 20px; cursor: pointer; font-family: 'Cousine', monospace; margin-top: 16px; font-size: 1em; }
-  #save-btn:hover { background: #2a2a2a; }
-  #cancel-btn { display: none; background: none; border: 1px solid #444; color: #888; padding: 10px 20px; cursor: pointer; font-family: 'Cousine', monospace; margin-top: 16px; font-size: 1em; margin-left: 8px; }
-  #cancel-btn:hover { color: #eee; border-color: #666; }
   .llm-test { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
   .llm-test button { background: none; border: 1px solid #333; color: #888; padding: 8px 14px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.9em; flex-shrink: 0; }
   .llm-test button:hover { border-color: #555; color: #eee; }
   .llm-test-result { font-size: 0.85em; word-break: break-word; }
   .llm-test-result.ok { color: #afa; }
   .llm-test-result.err { color: #f66; }
-  #save-feedback { color: #afa; font-size: 0.9em; margin-left: 12px; opacity: 0; transition: opacity 0.3s; }
+  /* settings and alarms save as they are edited; this says so wherever the page is scrolled to */
+  #save-feedback { position: fixed; right: 16px; bottom: 16px; z-index: 101; background: #161616; border: 1px solid #2a2a2a; color: #afa; font-size: 0.8em; padding: 6px 12px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+  body.has-player #save-feedback { bottom: 76px; }
+  #save-feedback.on { opacity: 1; }
+  #save-feedback.pending { color: #888; }
+  #save-feedback.err { color: #f66; }
 
   /* status */
 
@@ -160,8 +176,7 @@
   .rec-row button.del:hover { border-color: #f66; color: #f66; }
   .rec-empty { color: #444; padding: 8px 0; }
 
-  /* alarms */
-  #alarms { overflow-y: auto; overflow-x: hidden; }
+  /* alarms, timers and sleep, at the top of settings */
   .alarm-card { border: 1px solid #222; padding: 12px 14px; margin-bottom: 10px; }
   .alarm-card.off { opacity: 0.45; }
   .alarm-top { display: flex; align-items: center; gap: 10px; }
@@ -198,7 +213,7 @@
     #chat-form { padding-bottom: 0; }
     #console-log { height: 520px; flex: none; }
     #history-list { height: 520px; flex: none; }
-    #alarms { overflow-y: visible; }
+    body.has-player { padding-bottom: 80px; }
     #tl-canvas { height: 280px; }
     #tl-markers { height: 240px; flex: none; }
     #timeline #console-log { height: 360px; }
@@ -208,17 +223,8 @@
 <body>
 <h1 id="greeting">oi-speaker</h1>
 <div id="host-ip"></div>
-<div id="controls">
-  <button onclick="ctlStop()">stop</button>
-  <button id="ctl-mute" onclick="ctlMute()">mute</button>
-  <input type="range" id="ctl-volume" min="0" max="100" aria-label="volume">
-  <span id="ctl-vol-val"></span>
-  <button id="ctl-sleep" onclick="ctlSleep()">sleep</button>
-</div>
-<div id="now-playing"></div>
 <nav>
   <button class="active" onclick="show('chat', this)">chat</button>
-  <button onclick="show('alarms', this)">time</button>
   <button onclick="show('settings', this)">settings</button>
   <button onclick="show('speakers', this)">speakers</button>
   <button onclick="show('history', this)">history</button>
@@ -231,8 +237,6 @@
     <input id="chat-input" type="text" placeholder="say something..." autocomplete="off">
     <button class="send-btn" type="submit">send</button>
   </form>
-  <div id="sys-stats"></div>
-  <div id="version"></div>
 </section>
 
 <section id="speakers">
@@ -244,6 +248,8 @@
 </section>
 
 <section id="timeline">
+  <div id="sys-stats"></div>
+  <div id="version"></div>
   <div id="tl-toolbar">
     <button id="tl-capture" onclick="toggleCapture()">capture off</button>
     <button class="tl-win" onclick="setWindow(10, this)">10s</button>
@@ -280,7 +286,7 @@
   <div id="rec-list"></div>
 </section>
 
-<section id="alarms">
+<section id="settings">
   <div class="section-header">alarms</div>
   <div id="alarm-list"></div>
   <button class="add-btn" onclick="addAlarm()">+ alarm</button>
@@ -300,20 +306,46 @@
     </div>
     <div style="color:#555;font-size:0.8em;margin-top:10px;line-height:1.5;">
       asleep, the speaker stops playing and stops listening for the wake word. the web page still
-      works. it wakes at the end time, from the sleep button above, or when an alarm or timer goes off.
+      works. it wakes at the end time, from the moon in the player bar, or when an alarm or timer goes off.
     </div>
   </div>
   <div id="alarms-feedback"></div>
+  <div id="settings-form" style="padding-bottom:16px;"></div>
 </section>
 
-<section id="settings">
-  <div id="settings-form"></div>
-  <div style="display:flex;align-items:center;">
-    <button id="save-btn" onclick="saveSettings()">save</button>
-    <button id="cancel-btn" onclick="cancelSettings()">cancel</button>
-    <span id="save-feedback">saved</span>
+<div id="save-feedback"></div>
+
+<div id="player">
+  <div id="np-progress"><div id="np-progress-fill"></div></div>
+  <div id="player-main">
+    <div id="np-info">
+      <div id="np-title" class="idle">nothing playing</div>
+      <div id="np-sub"></div>
+    </div>
+    <button class="pb" id="pb-prev" title="previous" onclick="ctlSkip(-1)">
+      <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+    </button>
+    <button class="pb" id="pb-play" title="play / pause" onclick="ctlPause()"></button>
+    <button class="pb" id="pb-next" title="next" onclick="ctlSkip(1)">
+      <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+    </button>
+    <button class="pb" id="pb-stop" title="stop" onclick="ctlStop()">
+      <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12"/></svg>
+    </button>
+    <span class="pb-sep"></span>
+    <div id="vol-wrap">
+      <button class="pb" id="pb-vol" title="volume" onclick="toggleVolPop(event)"></button>
+      <div id="vol-pop" onclick="event.stopPropagation()">
+        <button class="pb" id="pb-mute" title="mute" onclick="ctlMute()"></button>
+        <input type="range" id="ctl-volume" min="0" max="100" aria-label="volume">
+        <span id="ctl-vol-val"></span>
+      </div>
+    </div>
+    <button class="pb" id="pb-sleep" title="sleep" onclick="ctlSleep()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+    </button>
   </div>
-</section>
+</div>
 
 
 <script>
@@ -327,10 +359,10 @@ function show(id, btn) {
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
-  if (id === 'settings') loadSettings();
-  if (id === 'alarms') loadAlarms(); else stopPreview();
+  if (id === 'settings') { loadAlarms(); flushSettingsSave().then(loadSettings); }
+  else { stopPreview(); flushSettingsSave(); }
   if (id === 'history') loadPlayHistory();
-  if (id === 'timeline') { startTimeline(); loadRecordings(); } else { stopTimeline(); stopRecording(); }
+  if (id === 'timeline') { startTimeline(); loadRecordings(); syncSystem(); } else { stopTimeline(); stopRecording(); }
 }
 
 // chat
@@ -411,8 +443,7 @@ async function loadAlarms() {
 
 function saveAlarms() {
   clearTimeout(alarmSaveTimer);
-  const feedback = document.getElementById('alarms-feedback');
-  feedback.textContent = 'saving...';
+  showSaveFeedback('saving...', 'pending');
   // debounced, so typing a label is one save rather than one per key
   alarmSaveTimer = setTimeout(async () => {
     try {
@@ -422,9 +453,9 @@ function saveAlarms() {
         body: JSON.stringify({ timer_sound: alarmData.timer_sound, alarms: alarmData.alarms, sleep: alarmData.sleep })
       });
       if (!res.ok) throw new Error(res.status);
-      feedback.textContent = 'saved';
+      showSaveFeedback('saved');
     } catch (e) {
-      feedback.textContent = `save failed: ${e.message}`;
+      showSaveFeedback(`save failed: ${e.message}`, 'err');
     }
   }, 400);
 }
@@ -608,15 +639,49 @@ function toggleSecret(btn) {
 
 // settings
 let audioDevices = { inputs: [], outputs: [] };
-let originalData = {};
 
-function markDirty() {
-  document.getElementById('cancel-btn').style.display = '';
+// settings save themselves: selects and checkboxes as soon as they change, text fields when they
+// lose focus or enter is pressed. not per keystroke — a half typed model name would start loading
+let settingsSaveTimer = null;
+let settingsSaving = Promise.resolve();  // saves run one after another, never two at once
+let saveFeedbackTimer = null;
+
+function showSaveFeedback(text, cls = '') {
+  const fb = document.getElementById('save-feedback');
+  fb.textContent = text;
+  fb.className = 'on ' + cls;
+  clearTimeout(saveFeedbackTimer);
+  if (cls !== 'pending') saveFeedbackTimer = setTimeout(() => fb.classList.remove('on'), cls === 'err' ? 5000 : 1500);
 }
 
-function clearDirty() {
-  document.getElementById('cancel-btn').style.display = 'none';
+function scheduleSettingsSave() {
+  clearTimeout(settingsSaveTimer);
+  showSaveFeedback('saving...', 'pending');
+  settingsSaveTimer = setTimeout(() => { settingsSaveTimer = null; saveSettings(); }, 400);
 }
+
+function flushSettingsSave() {
+  if (settingsSaveTimer) {
+    clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+    saveSettings();
+  }
+  return settingsSaving;
+}
+
+document.getElementById('settings-form').addEventListener('change', e => {
+  if (e.target.dataset.path || e.target.dataset.hint) scheduleSettingsSave();
+});
+document.getElementById('settings-form').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur();  // blur fires change
+});
+// closing the tab or switching app with a field still focused
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  const el = document.activeElement;
+  if (el && el.closest && el.closest('#settings-form')) el.blur();
+  flushSettingsSave();
+});
 
 async function loadSettings() {
   try {
@@ -627,9 +692,7 @@ async function loadSettings() {
     document.getElementById('settings-form').textContent = 'Error loading settings: ' + e;
     return;
   }
-  originalData = JSON.parse(JSON.stringify(settingsData));
   CONFIDENTIAL_PATHS = new Set(settingsData.meta?.confidential ?? []);
-  clearDirty();
   const form = document.getElementById('settings-form');
   form.innerHTML = '';
 
@@ -692,12 +755,11 @@ async function loadSettings() {
   addBtn.className = 'add-btn';
   addBtn.textContent = '+ add hint';
   addBtn.onclick = () => {
+    collectHints();
     settingsData.hints.push({ name: '', category: '', text: '' });
     renderHints(hintsContainer, settingsData.hints);
-    markDirty();
   };
   form.appendChild(addBtn);
-  form.addEventListener('input', markDirty);
 }
 
 // settings that take one of a fixed set of values, shown as a dropdown rather than free text
@@ -887,7 +949,7 @@ function switchLlmProvider(container, provider) {
   if (!modelBelongsTo(llm.model, provider)) llm.model = spec.default_model || '';
   if (!modelBelongsTo(llm.followup_model, provider)) llm.followup_model = spec.default_followup || llm.model;
   renderLlm(container);
-  markDirty();
+  scheduleSettingsSave();
 }
 
 async function testLlm(container, out) {
@@ -958,7 +1020,7 @@ async function renderBackends(kind, container) {
     collectPaths(container);
     cfg.backend = backend.value;
     renderBackends(kind, container);
-    markDirty();
+    scheduleSettingsSave();
   };
   container.appendChild(settingRow('backend', backend));
 
@@ -998,7 +1060,7 @@ async function renderBackends(kind, container) {
     for (const c of values) sel.appendChild(Object.assign(document.createElement('option'), { value: c, textContent: c || '(default)' }));
     sel.value = value;
     if (parents.has(o.key)) {
-      sel.onchange = () => { collectPaths(container); renderBackends(kind, container); markDirty(); };
+      sel.onchange = () => { collectPaths(container); renderBackends(kind, container); scheduleSettingsSave(); };
     }
     container.appendChild(settingRow(label, sel));
   }
@@ -1029,20 +1091,36 @@ function renderHints(container, hints) {
 }
 
 function addExtraInfo(i) {
+  collectHints();  // the list is redrawn from settingsData, so take in what was typed first
   settingsData.hints[i].extra_info = '';
   renderHints(document.getElementById('hints-container'), settingsData.hints);
-  markDirty();
 }
 
 function removeHint(i) {
+  collectHints();
   settingsData.hints.splice(i, 1);
   renderHints(document.getElementById('hints-container'), settingsData.hints);
-  markDirty();
+  scheduleSettingsSave();
 }
 
-function cancelSettings() {
-  settingsData = JSON.parse(JSON.stringify(originalData));
-  loadSettings();
+// write the hint inputs back into settingsData — value goes to url or text depending on content
+function collectHints() {
+  document.querySelectorAll('[data-hint]').forEach(input => {
+    const hint = settingsData.hints[parseInt(input.dataset.hint)];
+    const field = input.dataset.field;
+    if (field === 'value') {
+      const v = input.value;
+      if (v.startsWith('http')) {
+        hint.url = v;
+        delete hint.text;
+      } else {
+        hint.text = v;
+        delete hint.url;
+      }
+    } else {
+      hint[field] = input.value;
+    }
+  });
 }
 
 // write every data-path input under `root` back into settingsData
@@ -1061,35 +1139,21 @@ function collectPaths(root) {
   });
 }
 
-async function saveSettings() {
-  collectPaths(document);
-  // collect hints — value goes to url or text depending on content
-  document.querySelectorAll('[data-hint]').forEach(input => {
-    const i = parseInt(input.dataset.hint);
-    const field = input.dataset.field;
-    if (field === 'value') {
-      const v = input.value;
-      if (v.startsWith('http')) {
-        settingsData.hints[i].url = v;
-        delete settingsData.hints[i].text;
-      } else {
-        settingsData.hints[i].text = v;
-        delete settingsData.hints[i].url;
-      }
-    } else {
-      settingsData.hints[i][field] = input.value;
+function saveSettings() {
+  collectPaths(document.getElementById('settings-form'));
+  collectHints();
+  // taken now, so an edit made while an earlier save is still in flight goes out in the next one
+  const body = JSON.stringify(settingsData);
+  settingsSaving = settingsSaving.then(async () => {
+    try {
+      const res = await fetch('/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      if (!res.ok) throw new Error(res.status);
+      if (!settingsSaveTimer) showSaveFeedback('saved');
+    } catch (e) {
+      showSaveFeedback(`save failed: ${e.message}`, 'err');
     }
   });
-  await fetch('/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settingsData)
-  });
-  originalData = JSON.parse(JSON.stringify(settingsData));
-  clearDirty();
-  const fb = document.getElementById('save-feedback');
-  fb.style.opacity = 1;
-  setTimeout(() => fb.style.opacity = 0, 2000);
+  return settingsSaving;
 }
 
 // console log
@@ -1606,7 +1670,7 @@ function drawTimeline() {
   canvas.addEventListener('pointercancel', end);
 })();
 
-// box diagnostics under the chat
+// box diagnostics at the top of the diagnostics page
 function statSpan(label, value, level) {
   const span = document.createElement('span');
   if (level) span.className = level;
@@ -1621,7 +1685,7 @@ function statSpan(label, value, level) {
 function tempLevel(c) { return c >= 80 ? 'err' : c >= 70 ? 'warn' : ''; }
 
 async function syncSystem() {
-  if (!document.getElementById('chat').classList.contains('active')) return;
+  if (!document.getElementById('timeline').classList.contains('active')) return;
   try {
     const res = await fetch('/system');
     // an older server without the endpoint: show nothing rather than a row of NaN
@@ -1637,27 +1701,33 @@ async function syncSystem() {
       spans.push(statSpan('gpu', `${Math.round(g.percent)}% ${Math.round(g.temp_c)}°C` +
         (g.mem_percent != null ? ` vram ${Math.round(g.mem_percent)}%` : ''), tempLevel(g.temp_c)));
     }
-    if (d.throttled) {
-      if (d.throttled.now.length) spans.push(statSpan('pi', d.throttled.now.join(', '), 'err'));
-      else if (d.throttled.since_boot.length) spans.push(statSpan('pi since boot', d.throttled.since_boot.join(', '), 'warn'));
-      else spans.push(statSpan('pi', 'ok'));
-    }
+    const throttled = d.throttled || { now: [], since_boot: [] };
+    if (throttled.now.length) spans.push(statSpan('pi', throttled.now.join(', '), 'err'));
+    // trouble earlier on that has since cleared shows as an orange uptime, with the detail on hover
     const h = Math.floor(d.uptime_s / 3600);
-    spans.push(statSpan('up', h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${Math.floor(d.uptime_s / 60) % 60}m`));
+    const up = statSpan('up', h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${Math.floor(d.uptime_s / 60) % 60}m`,
+      throttled.since_boot.length ? 'warn' : '');
+    if (throttled.since_boot.length) up.title = 'since boot: ' + throttled.since_boot.join(', ');
+    spans.push(up);
     document.getElementById('sys-stats').replaceChildren(...spans);
     const v = d.version;
     if (v && v.sha) document.getElementById('version').textContent = `oi-speaker ${v.branch} ${v.sha}${v.dirty ? ' (modified)' : ''}`;
   } catch {}
 }
 
-// header controls
-let ivReadout = null;  // the interval timer's phase and when it ends, ticked locally
-setInterval(() => {
-  const el = document.getElementById('interval-readout');
-  if (!el || !ivReadout) return;
-  const left = Math.max(0, Math.ceil((ivReadout.deadline - Date.now()) / 1000));
-  el.textContent = `${ivReadout.label} · ${fmtTime(left)}`;
-}, 250);
+// player bar
+const ICONS = {
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  volumeLow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+};
+
+// the interval timer's phase and the track position, counted down / up here between polls, which
+// only come every 2s
+let ivReadout = null;   // {label, deadline}
+let npClock = null;     // {position, duration, at, paused}
 let ctlVolumeHeld = 0;  // until when the poll leaves the slider alone, so it doesn't jump under a drag
 let ctlVolumeSend = null;
 let ctlState = {};
@@ -1667,58 +1737,108 @@ function fmtTime(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function npPosition() {
+  if (!npClock) return null;
+  const pos = npClock.paused ? npClock.position : npClock.position + (Date.now() - npClock.at) / 1000;
+  return npClock.duration ? Math.min(pos, npClock.duration) : pos;
+}
+
+function renderPlayerTime() {
+  const iv = document.getElementById('interval-readout');
+  if (iv && ivReadout) {
+    const left = Math.max(0, Math.ceil((ivReadout.deadline - Date.now()) / 1000));
+    iv.textContent = `${ivReadout.label} · ${fmtTime(left)}`;
+  }
+  const t = document.getElementById('np-time');
+  const pos = npPosition();
+  if (t && pos != null) t.textContent = npClock.duration ? `${fmtTime(pos)} / ${fmtTime(npClock.duration)}` : fmtTime(pos);
+  const fill = document.getElementById('np-progress-fill');
+  fill.style.width = pos != null && npClock.duration ? `${(pos / npClock.duration * 100).toFixed(2)}%` : '0';
+}
+setInterval(renderPlayerTime, 250);
+
+function volumeIcon(d) {
+  return d.muted || d.volume === 0 ? ICONS.muted : d.volume < 50 ? ICONS.volumeLow : ICONS.volume;
+}
+
 function renderControls(d) {
   ctlState = d;
-  const bar = document.getElementById('controls');
-  bar.classList.toggle('on', !!d.speaker);
+  document.body.classList.toggle('has-player', !!d.speaker);
   if (!d.speaker) return;
-  const slider = document.getElementById('ctl-volume');
+
   const hasVolume = d.volume != null;
-  slider.style.display = hasVolume ? '' : 'none';
-  document.getElementById('ctl-mute').style.display = hasVolume ? '' : 'none';
+  const slider = document.getElementById('ctl-volume');
+  document.getElementById('vol-wrap').style.display = hasVolume ? '' : 'none';
   if (hasVolume && Date.now() > ctlVolumeHeld) slider.value = d.volume;
   slider.classList.toggle('muted', !!d.muted);
   document.getElementById('ctl-vol-val').textContent = hasVolume ? (d.muted ? 'muted' : `${slider.value}%`) : '';
-  const mute = document.getElementById('ctl-mute');
-  mute.classList.toggle('on', !!d.muted);
-  mute.textContent = d.muted ? 'unmute' : 'mute';
-  const sleep = document.getElementById('ctl-sleep');
-  sleep.classList.toggle('on', !!d.asleep);
-  sleep.textContent = d.asleep ? 'wake' : 'sleep';
+  const vol = document.getElementById('pb-vol');
+  vol.innerHTML = volumeIcon({ ...d, volume: Number(slider.value) });
+  vol.classList.toggle('muted', !!d.muted);
+  const mute = document.getElementById('pb-mute');
+  mute.innerHTML = d.muted ? ICONS.muted : ICONS.volume;
+  mute.title = d.muted ? 'unmute' : 'mute';
+  mute.classList.toggle('muted', !!d.muted);
 
-  const np = document.getElementById('now-playing');
-  np.classList.toggle('asleep', !!d.asleep);
-  np.replaceChildren();
-  const b = document.createElement('b');
+  const sleep = document.getElementById('pb-sleep');
+  sleep.classList.toggle('on', !!d.asleep);
+  sleep.title = d.asleep ? 'wake' : 'sleep';
+
+  const p = d.asleep ? null : d.now_playing;
+  const play = document.getElementById('pb-play');
+  play.innerHTML = p && !p.paused ? ICONS.pause : ICONS.play;
+  play.title = p && !p.paused ? 'pause' : 'play';
+  play.disabled = !p;
+  document.getElementById('pb-prev').disabled = !p || !p.queue;
+  document.getElementById('pb-next').disabled = !p || !p.queue;
+  document.getElementById('pb-stop').disabled = !p && !d.interval;
+
+  const title = document.getElementById('np-title');
+  const sub = document.getElementById('np-sub');
+  title.className = '';
+  sub.replaceChildren();
+  npClock = p && p.position != null
+    ? { position: p.position, duration: p.duration || 0, at: Date.now(), paused: !!p.paused } : null;
+
+  let ivEl = null;
+  ivReadout = null;
   if (d.interval) {
     // a workout glance: what phase, which round, how long left in it
     const iv = d.interval;
-    const ib = document.createElement('b');
-    ib.id = 'interval-readout';
-    ib.className = 'interval-' + iv.phase.replace(' ', '-');
-    // counted down here between polls, which only come every 2s
+    ivEl = document.createElement('span');
+    ivEl.id = 'interval-readout';
+    ivEl.className = 'interval-' + iv.phase.replace(' ', '-');
     ivReadout = { label: `${iv.phase} ${iv.round}/${iv.rounds}`, deadline: Date.now() + iv.remaining * 1000 };
-    ib.textContent = `${ivReadout.label} · ${fmtTime(iv.remaining)}`;
-    np.append(ib);
-    if (d.now_playing) np.append('   ');
   }
+
   if (d.asleep) {
-    b.textContent = 'asleep';
-    np.append(b);
-  } else if (d.now_playing) {
-    const p = d.now_playing;
-    b.textContent = [p.artist, p.title].filter(Boolean).join(' - ') || 'playing';
-    np.append(b);
-    const extra = [];
-    if (p.position != null) extra.push(p.duration ? `${fmtTime(p.position)} / ${fmtTime(p.duration)}` : fmtTime(p.position));
-    if (p.queue) extra.push(p.queue);
-    if (p.paused) extra.push('paused');
-    if (extra.length) np.append('  ' + extra.join(' · '));
-  } else if (!d.interval) {
-    np.textContent = 'nothing playing';
+    title.className = 'asleep';
+    title.textContent = 'asleep';
+  } else if (p) {
+    title.textContent = p.title || 'playing';
+    const parts = [];
+    if (p.artist) parts.push(p.artist);
+    if (npClock) parts.push(Object.assign(document.createElement('span'), { id: 'np-time' }));
+    if (p.queue) parts.push(p.queue);
+    if (p.paused) parts.push('paused');
+    if (ivEl) parts.unshift(ivEl);
+    parts.forEach((part, i) => { if (i) sub.append(' · '); sub.append(part); });
+  } else if (ivEl) {
+    title.replaceChildren(ivEl);
+  } else {
+    title.className = 'idle';
+    title.textContent = 'nothing playing';
   }
-  np.title = np.textContent;
+  title.title = title.textContent;
+  renderPlayerTime();
+  sub.title = sub.textContent;
 }
+
+function toggleVolPop(e) {
+  e.stopPropagation();
+  document.getElementById('vol-pop').classList.toggle('on');
+}
+document.addEventListener('click', () => document.getElementById('vol-pop').classList.remove('on'));
 
 async function syncControls() {
   try {
@@ -1736,6 +1856,18 @@ async function postJson(url, body) {
 async function ctlStop() {
   await fetch('/stop', { method: 'POST' });
   syncControls();
+}
+
+async function ctlPause() {
+  const p = ctlState.now_playing;
+  if (!p) return;
+  const paused = !p.paused;
+  if (await postJson('/pause', { paused })) renderControls({ ...ctlState, now_playing: { ...p, position: npPosition() ?? p.position, paused } });
+}
+
+async function ctlSkip(steps) {
+  await postJson('/skip', { steps });
+  setTimeout(syncControls, 500);  // give mpv a moment to load the next track
 }
 
 async function ctlMute() {
@@ -1757,7 +1889,7 @@ document.getElementById('ctl-volume').addEventListener('input', e => {
     const level = Number(e.target.value);
     // dragging up unmutes, as on a phone
     const r = await postJson('/volume', level > 0 && ctlState.muted ? { level, muted: false } : { level });
-    if (r) ctlState = { ...ctlState, ...r };
+    if (r) renderControls({ ...ctlState, ...r });
   }, 150);
 });
 
