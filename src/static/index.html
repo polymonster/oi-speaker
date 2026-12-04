@@ -41,6 +41,8 @@
   #pb-play svg { width: 24px; height: 24px; }
   #pb-vol.muted, #pb-mute.muted { color: #fa7; }
   #pb-sleep.on { color: #7af; }
+  #pb-history.on { color: #eee; }
+  #speakers-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 8px; }
   .pb-sep { width: 1px; height: 22px; background: #2a2a2a; margin: 0 4px; flex-shrink: 0; }
   #vol-wrap { position: relative; flex-shrink: 0; }
   #vol-pop { display: none; position: absolute; bottom: calc(100% + 12px); right: -40px; background: #161616; border: 1px solid #2a2a2a; padding: 10px 12px; align-items: center; gap: 10px; }
@@ -196,7 +198,10 @@
   #alarms-feedback { color: #555; font-size: 0.85em; min-height: 1.2em; margin-top: 8px; }
 
   /* history */
-  #history-list { flex: 1; overflow-y: auto; border: 1px solid #222; padding: 10px 14px; }
+  /* play history, popped up from the player bar */
+  #history-pop { display: none; position: absolute; left: 0; right: 0; bottom: 100%; background: #161616; border-top: 1px solid #222; box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.4); }
+  #history-pop.on { display: block; }
+  #history-list { max-width: 760px; max-height: 50vh; margin: 0 auto; overflow-y: auto; padding: 8px 14px; }
   .play-entry { display: flex; align-items: baseline; gap: 12px; padding: 5px 0; border-bottom: 1px solid #1a1a1a; }
   .play-entry:last-child { border-bottom: none; }
   .play-ts { color: #444; font-size: 0.78em; white-space: nowrap; flex-shrink: 0; }
@@ -212,7 +217,6 @@
     #chat-log { flex: none; height: 420px; }
     #chat-form { padding-bottom: 0; }
     #console-log { height: 520px; flex: none; }
-    #history-list { height: 520px; flex: none; }
     body.has-player { padding-bottom: 80px; }
     #tl-canvas { height: 280px; }
     #tl-markers { height: 240px; flex: none; }
@@ -226,8 +230,6 @@
 <nav>
   <button class="active" onclick="show('chat', this)">chat</button>
   <button onclick="show('settings', this)">settings</button>
-  <button onclick="show('speakers', this)">speakers</button>
-  <button onclick="show('history', this)">history</button>
   <button onclick="show('timeline', this)">diagnostics</button>
 </nav>
 
@@ -237,14 +239,6 @@
     <input id="chat-input" type="text" placeholder="say something..." autocomplete="off">
     <button class="send-btn" type="submit">send</button>
   </form>
-</section>
-
-<section id="speakers">
-  <div id="speakers-list" style="display:flex;flex-direction:column;gap:10px;margin-top:8px;"></div>
-</section>
-
-<section id="history">
-  <div id="history-list"></div>
 </section>
 
 <section id="timeline">
@@ -310,12 +304,15 @@
     </div>
   </div>
   <div id="alarms-feedback"></div>
+  <div class="section-header">speakers</div>
+  <div id="speakers-list"></div>
   <div id="settings-form" style="padding-bottom:16px;"></div>
 </section>
 
 <div id="save-feedback"></div>
 
 <div id="player">
+  <div id="history-pop" onclick="event.stopPropagation()"><div id="history-list"></div></div>
   <div id="np-progress"><div id="np-progress-fill"></div></div>
   <div id="player-main">
     <div id="np-info">
@@ -341,6 +338,9 @@
         <span id="ctl-vol-val"></span>
       </div>
     </div>
+    <button class="pb" id="pb-history" title="play history" onclick="toggleHistoryPop(event)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>
+    </button>
     <button class="pb" id="pb-sleep" title="sleep" onclick="ctlSleep()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
     </button>
@@ -359,9 +359,8 @@ function show(id, btn) {
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
-  if (id === 'settings') { loadAlarms(); flushSettingsSave().then(loadSettings); }
+  if (id === 'settings') { loadAlarms(); syncSpeakers(); flushSettingsSave().then(loadSettings); }
   else { stopPreview(); flushSettingsSave(); }
-  if (id === 'history') loadPlayHistory();
   if (id === 'timeline') { startTimeline(); loadRecordings(); syncSystem(); } else { stopTimeline(); stopRecording(); }
 }
 
@@ -696,35 +695,6 @@ async function loadSettings() {
   const form = document.getElementById('settings-form');
   form.innerHTML = '';
 
-  // Sync-from-peer row
-  let peers = [];
-  try { peers = (await fetch('/peers').then(r => r.json())).filter(p => p.online); } catch {}
-  if (peers.length) {
-    const syncHeader = document.createElement('div');
-    syncHeader.className = 'section-header';
-    syncHeader.textContent = 'sync from peer';
-    form.appendChild(syncHeader);
-    const syncRow = document.createElement('div');
-    syncRow.style.cssText = 'display:flex;gap:8px;margin-bottom:14px;';
-    const sel = document.createElement('select');
-    sel.id = 'sync-peer-select';
-    sel.style.cssText = 'flex:1;background:#1a1a1a;border:1px solid #333;color:#eee;padding:8px 10px;font-family:\'Cousine\',monospace;font-size:1em;outline:none;appearance:none;cursor:pointer;';
-    peers.forEach(p => {
-      const opt = document.createElement('option');
-      opt.value = p.name;
-      opt.textContent = p.name + ' (' + p.ip + ')';
-      sel.appendChild(opt);
-    });
-    const syncBtn = document.createElement('button');
-    syncBtn.type = 'button';
-    syncBtn.textContent = 'sync';
-    syncBtn.style.cssText = 'background:#222;border:1px solid #444;color:#eee;padding:8px 18px;cursor:pointer;font-family:\'Cousine\',monospace;font-size:1em;';
-    syncBtn.onclick = () => syncConfig(sel.value);
-    syncRow.appendChild(sel);
-    syncRow.appendChild(syncBtn);
-    form.appendChild(syncRow);
-  }
-
   // llm first — vendor and key are the first thing a new box needs
   const llmContainer = document.createElement('div');
   llmContainer.id = 'llm-container';
@@ -966,6 +936,8 @@ async function testLlm(container, out) {
         model: llm.model,
         api_key: llm.keys?.[llm.provider] || '',
         api_base: llm.api_base || '',
+        followup_model: llm.followup_model || '',
+        effort: llm.effort || 'low',
       })
     }).then(r => r.json());
     out.className = 'llm-test-result ' + (res.ok ? 'ok' : 'err');
@@ -1305,7 +1277,7 @@ async function loadRecordings() {
   }
 }
 
-// play history tab
+// play history, popped up from the player bar
 function _playLabel(url) {
   try {
     const u = new URL(url);
@@ -1337,8 +1309,9 @@ async function loadPlayHistory() {
   } catch {}
 }
 
-// speakers tab
+// speakers, under settings
 async function syncSpeakers() {
+  if (!document.getElementById('settings').classList.contains('active')) return;
   try {
     const peers = await fetch('/peers').then(r => r.json());
     const el = document.getElementById('speakers-list');
@@ -1797,7 +1770,7 @@ function renderControls(d) {
   const sub = document.getElementById('np-sub');
   title.className = '';
   sub.replaceChildren();
-  npClock = p && p.position != null
+  npClock = p && !p.live && p.position != null
     ? { position: p.position, duration: p.duration || 0, at: Date.now(), paused: !!p.paused } : null;
 
   let ivEl = null;
@@ -1818,7 +1791,8 @@ function renderControls(d) {
     title.textContent = p.title || 'playing';
     const parts = [];
     if (p.artist) parts.push(p.artist);
-    if (npClock) parts.push(Object.assign(document.createElement('span'), { id: 'np-time' }));
+    if (p.live) parts.push('live');
+    else if (npClock) parts.push(Object.assign(document.createElement('span'), { id: 'np-time' }));
     if (p.queue) parts.push(p.queue);
     if (p.paused) parts.push('paused');
     if (ivEl) parts.unshift(ivEl);
@@ -1836,9 +1810,25 @@ function renderControls(d) {
 
 function toggleVolPop(e) {
   e.stopPropagation();
+  document.getElementById('history-pop').classList.remove('on');
+  document.getElementById('pb-history').classList.remove('on');
   document.getElementById('vol-pop').classList.toggle('on');
 }
-document.addEventListener('click', () => document.getElementById('vol-pop').classList.remove('on'));
+function toggleHistoryPop(e) {
+  e.stopPropagation();
+  document.getElementById('vol-pop').classList.remove('on');
+  const open = document.getElementById('history-pop').classList.toggle('on');
+  document.getElementById('pb-history').classList.toggle('on', open);
+  if (open) loadPlayHistory();
+}
+
+function closePopouts() {
+  document.getElementById('vol-pop').classList.remove('on');
+  document.getElementById('history-pop').classList.remove('on');
+  document.getElementById('pb-history').classList.remove('on');
+}
+document.addEventListener('click', closePopouts);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePopouts(); });
 
 async function syncControls() {
   try {

@@ -1153,13 +1153,18 @@ def _read_audio(stream, chunk_size16: int, sample_rate: int) -> np.ndarray:
 
 
 
-def _vad_record(vad, stream, sample_rate: int, silence_timeout: float = 1.5) -> np.ndarray:
-    """Record raw audio at native sample rate, using resampled audio only for VAD checks."""
+def _vad_record(vad, stream, sample_rate: int, silence_timeout: float = 1.5) -> np.ndarray | None:
+    """Record raw audio at native sample rate, using resampled audio only for VAD checks. None when
+    the positives record mode is switched off, or the speaker sent to sleep, before anything is
+    said — in a quiet room the wait for speech would otherwise never end, and the speaker would
+    stay stuck recording until a restart."""
     vad.reset()
     raw_chunk = int(round(VAD_CHUNK * sample_rate / TARGET_SAMPLE_RATE))
     raw_chunks = []
     # wait for speech onset
     while True:
+        if _record_mode != "positives" or _asleep.is_set() or ctx.shutdown.is_set() or _input_reopen.is_set():
+            return None
         raw, _ = stream.read(raw_chunk)
         raw_flat = np.squeeze(raw)
         audio_16k = _resample_audio(raw_flat, sample_rate, TARGET_SAMPLE_RATE, target_length=VAD_CHUNK)
@@ -1439,6 +1444,41 @@ def _trim_api_messages():
     # No safe cut point in the window — the tail is one long tool exchange, so keep it whole.
 
 
+def _repair_tool_results():
+    """Give every tool call in `api_messages` its result, and drop results whose call is gone.
+
+    Every vendor rejects a call with no result after it — OpenAI with "No tool output found for
+    function call" — and since that history is replayed on every turn, one orphan breaks the speaker
+    until it restarts. A turn that died between recording a call and recording its result leaves one."""
+    repaired = []
+    index = 0
+    while index < len(api_messages):
+        message = api_messages[index]
+        repaired.append(message)
+        index += 1
+        if message["role"] != "assistant" or not message.get("tool_calls"):
+            if message["role"] == "tool":
+                repaired.pop()
+                log(f"llm history: dropped a tool result with no call ({message.get('tool_call_id')})")
+            continue
+        # server-side calls (Anthropic's web search) carry their results in the assistant message
+        wanted = [c["id"] for c in message["tool_calls"] if not c["id"].startswith(SERVER_TOOL_ID_PREFIX)]
+        answered = set()
+        while index < len(api_messages) and api_messages[index]["role"] == "tool":
+            result = api_messages[index]
+            index += 1
+            if result.get("tool_call_id") in wanted and result["tool_call_id"] not in answered:
+                answered.add(result["tool_call_id"])
+                repaired.append(result)
+            else:
+                log(f"llm history: dropped a tool result with no call ({result.get('tool_call_id')})")
+        for call_id in wanted:
+            if call_id not in answered:
+                log(f"llm history: tool call {call_id} had no result, filling one in")
+                repaired.append({"role": "tool", "tool_call_id": call_id, "content": "no result: the turn was cut off"})
+    api_messages[:] = repaired
+
+
 def _to_openai_tool(tool: dict) -> dict:
     """Wrap one of our tool definitions in the OpenAI function shape litellm takes."""
     return {
@@ -1595,6 +1635,7 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
         # The rolling conversation is the whole point: without it the model cannot resolve "that one"
         # or remember the search results it just described.
         _trim_api_messages()
+        _repair_tool_results()
         if _context_notes:
             # events from between turns ride on the user's message — no turn of their own to sit in
             notes = "\n".join(f"[{note}]" for note in _context_notes)
@@ -1641,6 +1682,12 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
                     _speak_now("I can't reach the language model. Check the API key in settings.")
                 elif isinstance(e, openai.NotFoundError):
                     _speak_now("The language model in settings wasn't found.")
+                elif isinstance(e, openai.BadRequestError):
+                    # most likely the history itself is malformed, and it is replayed on every turn,
+                    # so keeping it would fail every request from here on. start the conversation again
+                    api_messages.clear()
+                    log("llm rejected the request, conversation context cleared")
+                    _speak_now("Sorry, something went wrong. I've started our conversation over, try again.")
                 else:
                     _speak_now("Sorry, I couldn't reach the language model.")
                 return next_state
@@ -1696,8 +1743,12 @@ def query_llm(text: str, mic_stream=None, followup: bool = False, speak_after: t
                     else:
                         try:
                             result, state = _execute_tool(call.function.name, tool_input)
-                        except (KeyError, TypeError) as e:
+                        except (KeyError, TypeError, ValueError) as e:
                             result, state = f"invalid arguments: {e}", None
+                        except Exception as e:
+                            # every call needs a result in history, or the next request is rejected
+                            log(f"\ttool {call.function.name} failed: {type(e).__name__}: {e}")
+                            result, state = f"failed: {type(e).__name__}: {e}", None
                     if state is not None:
                         next_state = state
                         # A terminal tool only ends the turn if it actually worked — a failed
@@ -2477,20 +2528,23 @@ def list_llm_models(provider: str) -> list[str]:
     return sorted(models)
 
 
-def test_llm(provider: str, model: str, api_key: str, api_base: str) -> str | None:
-    """One tiny completion to prove a key and model work, behind the settings test button. Returns
-    the error text, or None when the model answered."""
-    try:
-        litellm.completion(
-            model=model,
-            messages=[{"role": "user", "content": "Say ok."}],
-            max_tokens=16,
-            api_key=api_key or None,
-            api_base=api_base or PROVIDERS.get(provider, {}).get("default_api_base"),
-            drop_params=True,
-        )
-    except Exception as e:  # anything at all is worth showing the user here
-        return f"{type(e).__name__}: {e}"
+def test_llm(provider: str, model: str, api_key: str, api_base: str, followup_model: str = "",
+             effort: str = "low") -> str | None:
+    """Behind the settings test button: one turn's worth of request to each model, shaped exactly as
+    a real turn is — streamed, with the tools, system prompt and reasoning effort. A bare completion
+    can pass where the real request fails, a tool or effort the vendor rejects, or a follow up model
+    nothing else tried. Returns the error text, or None when every model answered."""
+    spec = PROVIDERS.get(provider, {})
+    model = model or spec.get("default_model", "")
+    llm = _LLM(provider=provider, model=model, followup_model=followup_model or model, effort=effort or "low",
+               api_key=api_key or None, api_base=api_base or spec.get("default_api_base"))
+    messages = [{"role": "user", "content": "This is a connection test. Reply with just: ok"}]
+    for name in dict.fromkeys([llm.model, llm.followup_model]):
+        try:
+            for _ in litellm.completion(**_llm_request(llm, name, "You are a voice assistant.", messages)):
+                pass
+        except Exception as e:  # anything at all is worth showing the user here
+            return f"{name}: {type(e).__name__}: {e}"
     return None
 
 
@@ -2652,10 +2706,15 @@ def now_playing_info() -> dict | None:
     info.pop("id", None)
     position, duration = player.time_pos, player.duration
     count, index = player.playlist_count, player.playlist_pos
-    if position is not None:
-        info["position"] = int(position)
-    if duration:
+    # a live stream (radio over hls, an icecast mount) has no length, and how long it has been
+    # playing says nothing anyone wants to know. hls can report the length of its rolling window
+    # as a duration, so an m3u8 counts as live whatever mpv says
+    if not duration or ".m3u8" in (path or "").lower():
+        info["live"] = True
+    else:
         info["duration"] = int(duration)
+        if position is not None:
+            info["position"] = int(position)
     if count and count > 1 and index is not None:
         info["queue"] = f"track {index + 1} of {count}"
     info["paused"] = bool(player.pause)
@@ -3142,11 +3201,14 @@ def _speak_loop(ctx):
                 ctx.speaker_state = SpeakerState.LISTEN_FOR_WAKE
                 log("return to listen for wake")
             elif ctx.speaker_state == SpeakerState.VAD_RECORD:
-                if _record_mode != "positives" or _asleep.is_set():
-                    ctx.speaker_state = SpeakerState.RESET  # switched off in settings, or sent to sleep
+                if _record_mode != "positives" or _asleep.is_set() or _input_reopen.is_set():
+                    # switched off in settings, sent to sleep, or a new mic to open from wake listen
+                    ctx.speaker_state = SpeakerState.RESET
                     continue
                 ring_recording(ctx)
                 audio = _vad_record(ctx.vad, stream, ctx.audio_context.input_sample_rate)
+                if audio is None:
+                    continue  # the check above sends it back to wake listen
                 filepath = f"{RECORD_DIRS['positives']}/{int(time.time() * 1000)}.wav"
                 log(f"caching {filepath}")
                 _write_wav(audio, ctx.audio_context.input_sample_rate, filepath, gain=1.0)

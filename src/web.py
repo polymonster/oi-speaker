@@ -65,6 +65,8 @@ class LlmTestRequest(BaseModel):
     model: str
     api_key: str = ""
     api_base: str = ""
+    followup_model: str = ""
+    effort: str = "low"
 
 
 _peers_lock = threading.Lock()
@@ -257,7 +259,8 @@ async def llm_models(provider: str, api_base: str = ""):
 @app.post("/llm/test")
 async def llm_test(req: LlmTestRequest):
     loop = asyncio.get_event_loop()
-    error = await loop.run_in_executor(None, spk.test_llm, req.provider, req.model, req.api_key, req.api_base)
+    error = await loop.run_in_executor(None, spk.test_llm, req.provider, req.model, req.api_key, req.api_base,
+                                     req.followup_model, req.effort)
     return {"ok": error is None, "error": error}
 
 
