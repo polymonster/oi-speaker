@@ -13,6 +13,7 @@ can sit under the canceller's silence threshold, and it then never adapts. The v
 web slider set the sink volume_sink() names.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -217,8 +218,9 @@ def _arg(args: str, key: str) -> str | None:
 
 
 def _remove_pipewire(log):
-    global _output
+    global _output, _up
     modules = _ec_modules()
+    _up = False
     if not modules:
         return
     _output = None
@@ -228,36 +230,35 @@ def _remove_pipewire(log):
         _pactl("set-default-sink", restore_sink)
     if restore_source and _pactl("get-default-source") == EC_SOURCE:
         _pactl("set-default-source", restore_source)
+    # our mic stream onto the array itself first, so it never loses its source
+    if restore_source:
+        _move_our_mic(restore_source, log)
     for module_id, _ in modules:
         _pactl("unload-module", module_id)
-    _forget_park(log)
     log(f"pipewire echo cancel: off, default sink back to {restore_sink}")
 
 
-def _apply_pipewire(enabled: bool, output_sink: str, log):
-    global _output
-    if not enabled:
-        _remove_pipewire(log)
-        return
+def _load_pipewire(output_sink: str, log) -> bool:
+    """Load the canceller (or keep the one loaded, if it already matches) and route through it."""
+    global _output, _up
     sinks, sources = _sinks(), _sources()
     mic = next((s for s in sources if _is_xvf(s)), None)
     if mic is None:
         log("pipewire echo cancel: no XVF3800 mic source found, is the array plugged in? skipping")
-        return
+        return False
     modules = _ec_modules()
     # the default is our own sink once we are up, so what we were playing to is the next best guess
     previous = [m for _, args in modules if (m := _arg(args, "sink_master"))]
     output = _pick_output([s for s in sinks if s != EC_SINK], output_sink, previous)
     if output is None:
         log(f"pipewire echo cancel: no output sink found{f' matching {output_sink!r}' if output_sink else ''}, skipping")
-        return
+        return False
 
     if len(modules) == 1 and _arg(modules[0][1], "sink_master") == output and _arg(modules[0][1], "source_master") == mic:
         _output = output
     else:
         for module_id, _ in modules:
             _pactl("unload-module", module_id)
-        _forget_park(log)
         base = [f"sink_name={EC_SINK}", f"source_name={EC_SOURCE}", f"sink_master={output}",
                 f"source_master={mic}", "aec_method=webrtc", "rate=48000", "channels=2"]
         try:
@@ -281,162 +282,122 @@ def _apply_pipewire(enabled: bool, output_sink: str, log):
         _pactl("set-default-sink", EC_SINK)
     if _pactl("get-default-source") != EC_SOURCE:
         _pactl("set-default-source", EC_SOURCE)
+    _move_our_mic(EC_SOURCE, log)
+    _up = True
+    return True
 
 
-# --- parking the canceller's output while nothing plays -------------------------------------------
+# --- running the canceller only while something plays --------------------------------------------
 #
-# PipeWire's canceller is one graph that runs whenever its mic side is read, and the wake word reads
-# the mic all the time. Its playback stream into the real output (the HiFiBerry) runs with it, so
-# that output is always open, playing silence: the amp never sleeps and the Pi runs warmer. While
-# nothing plays into the canceller, its playback stream is moved onto a null sink, which leaves the
-# real output with no streams so PipeWire can suspend it and ALSA closes the device. The canceller
-# and the mic are untouched. Anything about to play calls output_needed() first to move it back.
+# The canceller only has work to do while the speaker is making sound, but once loaded it runs on
+# every mic frame (resampled up to 48 kHz stereo and back) for as long as the mic is read — which
+# for the wake word is always — and it holds the real output open, playing silence, so the amp
+# never sleeps. So it is loaded on demand: output_needed(), called before every sound, brings it
+# up, and the watcher takes it down again after DOWN_AFTER seconds with nothing playing (at once
+# when asleep). While it is down the speaker's mic stream reads the array directly, moved there
+# rather than reopened, so the wake word listen carries on without a gap.
 
-PARK_SINK = "oi_parked"
-PARK_AFTER = 30.0  # seconds of nothing playing before the output is let go
+DOWN_AFTER = 30.0  # seconds of nothing playing before the canceller is unloaded
 WATCH_EVERY = 2.0
 
-_park_lock = threading.Lock()
-_parked = False
+_lock = threading.RLock()
+_wanted = False  # the pipewire mode is chosen
+_output_sink = ""  # [audio] aec_output_sink, for loading it again later
+_up = False
 _idle_since: float | None = None
 _watcher: threading.Thread | None = None
 
 
-def _sink_ids() -> dict[str, str]:
-    """sink name -> pulse index"""
+def _streams(kind: str, header: str, target_key: str) -> list[dict]:
+    """sink-inputs or source-outputs: {id, target (index), corked, props}."""
+    streams, current, in_props = [], None, False
+    for raw in _pactl("list", kind).splitlines():
+        line = raw.strip()
+        if line.startswith(header):
+            current = {"id": line[len(header):], "target": None, "corked": False, "props": {}}
+            streams.append(current)
+            in_props = False
+        elif current is None:
+            continue
+        elif line.startswith(f"{target_key}:"):
+            current["target"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Corked:"):
+            current["corked"] = line.split(":", 1)[1].strip() == "yes"
+        elif line == "Properties:":
+            in_props = True
+        elif in_props and " = " in line:
+            key, value = line.split(" = ", 1)
+            current["props"][key] = value.strip('"')
+    return streams
+
+
+def _ids(kind: str) -> dict[str, str]:
+    """sink or source name -> pulse index"""
     out = {}
-    for line in _pactl("list", "short", "sinks").splitlines():
+    for line in _pactl("list", "short", kind).splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             out[parts[1]] = parts[0]
     return out
 
 
-def sink_inputs() -> list[dict]:
-    """Every stream playing into a sink: {id, sink, corked, owner_module, props}."""
-    streams, current = [], None
-    in_props = False
-    for raw in _pactl("list", "sink-inputs").splitlines():
-        line = raw.strip()
-        if line.startswith("Sink Input #"):
-            current = {"id": line[len("Sink Input #"):], "sink": None, "corked": False, "owner_module": None, "props": {}}
-            streams.append(current)
-            in_props = False
-        elif current is None:
-            continue
-        elif line.startswith("Sink:"):
-            current["sink"] = line.split(":", 1)[1].strip()
-        elif line.startswith("Corked:"):
-            current["corked"] = line.split(":", 1)[1].strip() == "yes"
-        elif line.startswith("Owner Module:"):
-            current["owner_module"] = line.split(":", 1)[1].strip()
-        elif line == "Properties:":
-            in_props = True
-        elif in_props and " = " in line:
-            key, value = line.split(" = ", 1)
-            current["props"][key] = value.strip('"')
-        elif in_props and line.endswith(":"):
-            in_props = False
-    return streams
+def _move_our_mic(source: str, log):
+    """Move this process's recording streams (the wake word / request mic) onto `source`."""
+    pid = str(os.getpid())
+    target = _ids("sources").get(source)
+    for s in _streams("source-outputs", "Source Output #", "Source"):
+        if s["props"].get("application.process.id") == pid and s["target"] != target:
+            try:
+                _pactl("move-source-output", s["id"], source)
+            except subprocess.CalledProcessError as e:
+                log(f"pipewire echo cancel: couldn't move the mic to {source}: {e.stderr.strip()}")
 
 
-def _canceller_stream(streams: list[dict], sink_ids: dict[str, str]) -> dict | None:
-    """The canceller's own playback stream: the one its module owns, or failing that (pipewire-pulse
-    does not always fill Owner Module in) one named for it, on the real output or the park sink."""
-    modules = {module_id for module_id, _ in _ec_modules()}
-    on = {sink_ids.get(_output), sink_ids.get(PARK_SINK)} - {None}
-    for s in streams:
-        if s["sink"] in on and s["owner_module"] in modules:
-            return s
-    for s in streams:
-        names = " ".join(s["props"].get(k, "") for k in ("node.name", "media.name", "application.name")).lower()
-        if s["sink"] in on and (EC_SINK in names or "echo" in names):
-            return s
-    return None
-
-
-def _playing_into_canceller(streams: list[dict], sink_ids: dict[str, str]) -> bool:
-    ec = sink_ids.get(EC_SINK)
-    return any(s["sink"] == ec and not s["corked"] for s in streams)
-
-
-def _park_sink_up():
-    if PARK_SINK not in _sink_ids():
-        _pactl("load-module", "module-null-sink", f"sink_name={PARK_SINK}",
-               "sink_properties=device.description=oi-speaker-parked")
-
-
-def _forget_park(log):
-    """The canceller is being rebuilt or removed: its new stream starts on the real output."""
-    global _parked, _idle_since
-    with _park_lock:
-        _parked = False
-        _idle_since = None
-    try:
-        for line in _pactl("list", "short", "modules").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3 and parts[1] == "module-null-sink" and f"sink_name={PARK_SINK}" in parts[2]:
-                _pactl("unload-module", parts[0])
-    except (subprocess.SubprocessError, OSError) as e:
-        log(f"echo cancel: could not remove the park sink: {e}")
-
-
-def park_output(log=print, reason: str = "idle") -> bool:
-    """Move the canceller's playback off the real output so it can close. True when it moved."""
-    global _parked
-    with _park_lock:
-        if _parked or _output is None or not _ec_modules():
-            return False
-        try:
-            _park_sink_up()
-            ids = _sink_ids()
-            stream = _canceller_stream(sink_inputs(), ids)
-            if stream is None:
-                log("echo cancel: can't find the canceller's playback stream, leaving the output open")
-                return False
-            _pactl("move-sink-input", stream["id"], PARK_SINK)
-            _parked = True
-            log(f"echo cancel: output parked ({reason}), {_output} can sleep")
-            return True
-        except (subprocess.SubprocessError, OSError) as e:
-            log(f"echo cancel: parking failed: {e}")
-            return False
+def _playing_into_canceller() -> bool:
+    ec = _ids("sinks").get(EC_SINK)
+    return any(s["target"] == ec and not s["corked"] for s in _streams("sink-inputs", "Sink Input #", "Sink"))
 
 
 def output_needed(log=print):
-    """Call before playing anything: brings the real output back if it was parked. Cheap when it
-    was not, so every sound can call it."""
-    global _parked, _idle_since
+    """Call before playing anything: loads the canceller if it was taken down while nothing played.
+    Cheap when it is already up or not wanted, so every sound can call it."""
+    global _idle_since
     _idle_since = None
-    if not _parked:
+    if not _wanted or _up:
         return
-    with _park_lock:
-        if not _parked:
+    with _lock:
+        if not _wanted or _up:
             return
         try:
-            stream = _canceller_stream(sink_inputs(), _sink_ids())
-            if stream is not None and _output:
-                _pactl("move-sink-input", stream["id"], _output)
-            _parked = False
-            log(f"echo cancel: output back on {_output}")
+            started = time.monotonic()
+            if _load_pipewire(_output_sink, log):
+                log(f"pipewire echo cancel: up for playback ({(time.monotonic() - started) * 1000:.0f}ms)")
         except (subprocess.SubprocessError, OSError) as e:
-            log(f"echo cancel: unparking failed: {e}")
+            log(f"pipewire echo cancel: loading failed: {e}")
 
 
-def park_status() -> dict:
-    try:
-        canceller = bool(_ec_modules())
-    except (subprocess.SubprocessError, OSError):
-        canceller = False
-    return {"canceller": canceller, "parked": _parked, "idle_for": None if _idle_since is None else round(time.monotonic() - _idle_since),
-            "park_after": PARK_AFTER, "output": _output}
+def canceller_down(log=print, reason: str = "idle"):
+    """Unload the canceller until something next plays."""
+    with _lock:
+        if not _up:
+            return
+        try:
+            _remove_pipewire(log)
+            log(f"pipewire echo cancel: down ({reason})")
+        except (subprocess.SubprocessError, OSError) as e:
+            log(f"pipewire echo cancel: unloading failed: {e}")
+
+
+def status() -> dict:
+    return {"wanted": _wanted, "up": _up, "output": _output,
+            "idle_for": None if _idle_since is None else round(time.monotonic() - _idle_since),
+            "down_after": DOWN_AFTER}
 
 
 def start_watcher(is_asleep, keep_open, log=print):
-    """Watch for the canceller going quiet and park its output after PARK_AFTER seconds (at once
-    while asleep). `keep_open()` true holds it open through quiet stretches that are about to end in
-    a sound — a conversation turn, the rest between interval timer beeps. Also the backstop for a sound that forgot output_needed(): anything playing into
-    the canceller while parked brings the output back within WATCH_EVERY."""
+    """Take the canceller down after DOWN_AFTER seconds with nothing playing into it (at once while
+    asleep). `keep_open()` true holds it up through quiet stretches that are about to end in a
+    sound — a conversation turn, the rest between interval timer beeps."""
     global _watcher
     if _watcher is not None or sys.platform != "linux" or not shutil.which("pactl"):
         return
@@ -446,32 +407,44 @@ def start_watcher(is_asleep, keep_open, log=print):
         while True:
             time.sleep(WATCH_EVERY)
             try:
-                if not _ec_modules() or _output is None:
+                if not _wanted or not _up:
                     _idle_since = None
                     continue
-                ids = _sink_ids()
-                if _playing_into_canceller(sink_inputs(), ids) or (keep_open() and not is_asleep()):
+                asleep = is_asleep()
+                if not asleep and (keep_open() or _playing_into_canceller()):
                     _idle_since = None
-                    if _parked:
-                        log("echo cancel: something is playing, unparking")
-                        output_needed(log)
-                    continue
-                if _parked:
                     continue
                 now = time.monotonic()
                 if _idle_since is None:
                     _idle_since = now
-                if is_asleep():
-                    park_output(log, "asleep")
-                elif now - _idle_since >= PARK_AFTER:
-                    park_output(log, f"nothing played for {PARK_AFTER:.0f}s")
+                if asleep:
+                    canceller_down(log, "asleep")
+                elif now - _idle_since >= DOWN_AFTER:
+                    canceller_down(log, f"nothing played for {DOWN_AFTER:.0f}s")
             except (subprocess.SubprocessError, OSError):
                 pass  # pipewire restarting; try again next round
             except Exception as e:
-                log(f"echo cancel: watcher: {type(e).__name__}: {e}")
+                log(f"pipewire echo cancel: watcher: {type(e).__name__}: {e}")
 
-    _watcher = threading.Thread(target=_run, daemon=True, name="aec-park")
+    _watcher = threading.Thread(target=_run, daemon=True, name="aec-idle")
     _watcher.start()
+
+
+def _apply_pipewire(enabled: bool, output_sink: str, log):
+    """The pipewire mode chosen (or not) in settings. Applied to a canceller that is up; one that is
+    down stays down until something plays, and loads with these settings then."""
+    global _wanted, _output_sink
+    with _lock:
+        _wanted, _output_sink = enabled, output_sink
+        if not enabled:
+            _remove_pipewire(log)
+        elif _up or _ec_modules():
+            _load_pipewire(output_sink, log)  # left over from a previous run counts as up
+        else:
+            # down: the mic ("pulse" follows the default source) reads the array itself
+            mic = next((src for src in _sources() if _is_xvf(src)), None)
+            if mic and _pactl("get-default-source") != mic:
+                _pactl("set-default-source", mic)
 
 
 MODES = ("off", "xvf", "pipewire")

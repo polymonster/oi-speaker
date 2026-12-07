@@ -120,7 +120,13 @@
   .dd-opt { padding: 7px 10px; cursor: pointer; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dd-opt.hl { background: #262626; color: #eee; }
   .dd-opt.sel { color: #afa; }
-  .section-header { color: #444; font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.1em; margin: 20px 0 10px; border-bottom: 1px solid #1e1e1e; padding-bottom: 6px; }
+  /* collapsing headers: a click folds away everything up to the next header */
+  .section-header { display: flex; align-items: center; gap: 8px; background: #161616; color: #666; font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.1em; margin: 6px 0; padding: 7px 10px; cursor: pointer; user-select: none; outline: none; }
+  .section-header::before { content: '▸'; font-size: 0.9em; color: #555; transition: transform 0.12s; }
+  .section-header:hover, .section-header:focus-visible { background: #1c1c1c; color: #aaa; }
+  .section-header.open { color: #aaa; margin-bottom: 10px; }
+  .section-header.open::before { transform: rotate(90deg); color: #888; }
+  .sh-hidden { display: none !important; }
   .hint-block { margin-bottom: 8px; }
   .hint-row { display: flex; gap: 8px; align-items: center; }
   .hint-row + .hint-row { margin-top: 4px; }
@@ -288,6 +294,7 @@
   <div id="version"></div>
   <div class="section-header">audio devices</div>
   <div id="audio-diag"></div>
+  <div class="section-header">timeline</div>
   <div id="tl-toolbar">
     <button id="tl-capture" onclick="toggleCapture()">capture off</button>
     <button class="tl-win" onclick="setWindow(10, this)">10s</button>
@@ -1986,8 +1993,9 @@ function adGroup(label) {
 }
 
 async function syncAudioDiag() {
-  if (!document.getElementById('timeline').classList.contains('active')) return;
   const el = document.getElementById('audio-diag');
+  // a handful of pactl calls each time, so not while the page or its section is folded away
+  if (!document.getElementById('timeline').classList.contains('active') || el.classList.contains('sh-hidden')) return;
   let d;
   try {
     const res = await fetch('/audio-diagnostics');
@@ -2036,12 +2044,12 @@ async function syncAudioDiag() {
       for (const m of pw.modules) out.push(adRow([['', 'ad-dot'], [`${m.id} ${m.name}`, ''], [m.args, 'dim']]));
     }
   }
-  const park = d.park;
-  if (park && park.canceller && park.output) {
-    out.push(adGroup('echo canceller output'));
-    out.push(adRow([['', 'ad-dot'], park.parked
-      ? [`parked, ${park.output} free to sleep`, 'ok']
-      : [`open on ${park.output}` + (park.idle_for != null ? `, quiet ${park.idle_for}s of ${park.park_after}s` : ''), 'on']]));
+  const ec = d.canceller;
+  if (ec && ec.wanted) {
+    out.push(adGroup('echo canceller (pipewire)'));
+    out.push(adRow([['', 'ad-dot'], ec.up
+      ? [`running, playing to ${ec.output}` + (ec.idle_for != null ? ` · quiet ${ec.idle_for}s, unloads at ${ec.down_after}s` : ''), 'on']
+      : ['unloaded while nothing plays, loads before the next sound', 'ok']]));
   }
   el.replaceChildren(...out);
 }
@@ -2299,7 +2307,65 @@ new MutationObserver(records => {
     if (n.tagName === 'SELECT') enhanceSelect(n);
     else n.querySelectorAll?.('select').forEach(enhanceSelect);
   }
+  scheduleCollapse();  // settings render their rows after the header that folds them
 }).observe(document.body, { childList: true, subtree: true });
+
+// collapsing headers, as in imgui: a .section-header folds the elements after it, up to the next
+// header or up to a block with headers of its own (the settings form, the llm section), which fold
+// themselves. works for headers built on the fly as well as the ones in the page. closed until
+// opened, and remembered per page and title
+const OPEN_SECTIONS_KEY = 'open-sections';
+const openSections = new Set(JSON.parse(localStorage.getItem(OPEN_SECTIONS_KEY) || '[]'));
+let collapseQueued = false;
+
+function sectionKey(h) {
+  return `${h.closest('section')?.id || ''}:${h.textContent.trim()}`;
+}
+
+function headerRange(h) {
+  const out = [];
+  for (let el = h.nextElementSibling; el; el = el.nextElementSibling) {
+    if (el.classList.contains('section-header') || el.querySelector('.section-header')) break;
+    out.push(el);
+  }
+  return out;
+}
+
+function applyCollapse() {
+  collapseQueued = false;
+  document.querySelectorAll('.section-header').forEach(h => {
+    const open = openSections.has(sectionKey(h));
+    h.classList.toggle('open', open);
+    h.tabIndex = 0;
+    h.setAttribute('role', 'button');
+    h.setAttribute('aria-expanded', String(open));
+    for (const el of headerRange(h)) el.classList.toggle('sh-hidden', !open);
+  });
+}
+
+function scheduleCollapse() {
+  if (collapseQueued) return;
+  collapseQueued = true;
+  requestAnimationFrame(applyCollapse);
+}
+
+function toggleSection(h) {
+  const key = sectionKey(h);
+  if (openSections.has(key)) openSections.delete(key); else openSections.add(key);
+  localStorage.setItem(OPEN_SECTIONS_KEY, JSON.stringify([...openSections]));
+  applyCollapse();
+  if (key === 'timeline:audio devices' && openSections.has(key)) syncAudioDiag();  // not wait for the next poll
+}
+
+document.addEventListener('click', e => {
+  const h = e.target.closest?.('.section-header');
+  if (h) toggleSection(h);
+});
+document.addEventListener('keydown', e => {
+  const h = e.target.closest?.('.section-header');
+  if (h && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSection(h); }
+});
+applyCollapse();
 document.querySelectorAll('select').forEach(enhanceSelect);
 document.addEventListener('click', closeDropdown);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDropdown(); });

@@ -1112,14 +1112,14 @@ def _flush_stream(stream, sample_rate: int):
 
 def _output_busy() -> bool:
     """A quiet moment that a sound is about to end: a turn in progress, or an interval timer between
-    beeps. The echo canceller keeps the output open through these rather than parking it."""
+    beeps. The echo canceller stays loaded through these rather than going down."""
     in_turn = ctx is not None and ctx.speaker_state not in (SpeakerState.LISTEN_FOR_WAKE, SpeakerState.VAD_RECORD)
     # music paused for hours is not in this: resume_playback() brings the output back itself
     return in_turn or _interval.status() is not None
 
 
 def _output_needed():
-    """Before any sound: the echo canceller may have let go of the output while nothing played."""
+    """Before any sound: the echo canceller is unloaded while nothing plays, and loads again here."""
     aec_reference.output_needed(log)
 
 
@@ -2328,8 +2328,8 @@ def go_to_sleep(reason: str = ""):
     _woken.clear()
     _asleep.set()
     stop_playback()
-    # let go of the output straight away rather than after the idle wait, so the amp sleeps too
-    threading.Thread(target=aec_reference.park_output, args=(log, "asleep"), daemon=True).start()
+    # unload the echo canceller straight away rather than after the idle wait, so the amp sleeps too
+    threading.Thread(target=aec_reference.canceller_down, args=(log, "asleep"), daemon=True).start()
 
 
 def wake_up(reason: str = ""):

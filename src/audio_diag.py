@@ -127,4 +127,4 @@ def pulse() -> dict | None:
 def report() -> dict:
     if sys.platform != "linux":
         return {"platform": sys.platform, "note": "audio device diagnostics need linux"}
-    return {"platform": sys.platform, "alsa": alsa(), "pulse": pulse(), "park": aec_reference.park_status()}
+    return {"platform": sys.platform, "alsa": alsa(), "pulse": pulse(), "canceller": aec_reference.status()}
