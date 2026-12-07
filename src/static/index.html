@@ -266,6 +266,11 @@
   @media (min-width: 768px) {
     body { max-width: 760px; margin: 0 auto; padding-top: 24px; font-size: 16px; }
     body.has-player { padding-bottom: 80px; }
+    /* chat keeps the full height layout so its box reaches the bottom; the other pages scroll the
+       window, so the wheel works anywhere on the page rather than only over the centre column */
+    html.page-scroll, html.page-scroll body { height: auto; overflow: visible; }
+    html.page-scroll body { display: block; }
+    html.page-scroll section.active, html.page-scroll #settings.active, html.page-scroll #timeline.active { display: block; overflow: visible; }
     #tl-canvas { height: 280px; }
     #tl-markers { height: 240px; flex: none; }
     #timeline #console-log { height: 360px; }
@@ -418,6 +423,7 @@ function show(id, btn) {
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
+  document.documentElement.classList.toggle('page-scroll', id !== 'chat');
   if (id === 'settings') { loadAlarms(); syncSpeakers(); flushSettingsSave().then(loadSettings); }
   else { stopPreview(); flushSettingsSave(); }
   if (id === 'timeline') { startTimeline(); loadRecordings(); syncSystem(); syncAudioDiag(); loadBench(); } else { stopTimeline(); stopRecording(); }
@@ -2333,14 +2339,22 @@ function headerRange(h) {
 
 function applyCollapse() {
   collapseQueued = false;
+  // worked out afresh each time: what a header folds changes as the page renders. the settings form
+  // is empty (so part of the section above it) until settings load, then holds headers of its own
+  // and is not — a hidden mark left from before would hide the whole form
+  const hidden = new Set();
+  document.querySelectorAll('.section-header').forEach(h => {
+    if (!openSections.has(sectionKey(h))) headerRange(h).forEach(el => hidden.add(el));
+  });
+  document.querySelectorAll('.sh-hidden').forEach(el => { if (!hidden.has(el)) el.classList.remove('sh-hidden'); });
   document.querySelectorAll('.section-header').forEach(h => {
     const open = openSections.has(sectionKey(h));
     h.classList.toggle('open', open);
     h.tabIndex = 0;
     h.setAttribute('role', 'button');
     h.setAttribute('aria-expanded', String(open));
-    for (const el of headerRange(h)) el.classList.toggle('sh-hidden', !open);
   });
+  hidden.forEach(el => el.classList.add('sh-hidden'));
 }
 
 function scheduleCollapse() {
