@@ -12,3 +12,4 @@ training/training_data/
 training/scores/
 .history/
 out/
+training/bench/

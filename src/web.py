@@ -26,7 +26,9 @@ from zeroconf import ServiceInfo
 from zeroconf.asyncio import AsyncServiceBrowser, AsyncZeroconf
 
 import alarms
+import audio_diag
 import backends
+import bench
 import speaker as spk
 import sysinfo
 import transcribe
@@ -316,9 +318,14 @@ async def update_alarms(data: dict[str, Any] = Body(...)):
 _CLIP_NAME = re.compile(r"^[\w.-]+\.wav$")
 
 
+def _clip_dirs() -> dict[str, str]:
+    """The training recordings plus the bench's own clips."""
+    return {**spk.RECORD_DIRS, "bench": bench.BENCH_DIR}
+
+
 def _clip_path(kind: str, name: str) -> Path:
     """The file for a recording, refusing anything outside the recordings folders."""
-    folder = spk.RECORD_DIRS.get(kind)
+    folder = _clip_dirs().get(kind)
     if folder is None or not _CLIP_NAME.match(name):
         raise HTTPException(status_code=404, detail="no such recording")
     root = Path(folder).resolve()
@@ -341,7 +348,8 @@ def recordings(kind: str = "", limit: int = 0):
     """{kind: [{name, bytes, seconds, mtime}]}, newest first. `kind` narrows it to one folder, `limit`
     to the newest few (0 for all, which is what sync wants)."""
     out = {}
-    for k, folder in spk.RECORD_DIRS.items():
+    # bench clips only when asked for by name: training/sync.py lists everything to fetch training data
+    for k, folder in (_clip_dirs() if kind else spk.RECORD_DIRS).items():
         if kind and k != kind:
             continue
         root = Path(folder)
@@ -385,6 +393,95 @@ def delete_recording(kind: str, name: str):
     if path.is_file():
         path.unlink()
     return {"ok": True}
+
+
+# the debug bench: record the mic, then time the wake word and transcribe models on a clip
+def _bench_workers() -> list[tuple[str, str]]:
+    """Other speakers online, which can each transcribe over rpc."""
+    with _peers_lock:
+        return [(p["name"], f"http://{p['ip']}:{p['port']}") for p in _peers.values()
+                if p["online"] and p["ip"] and p["name"] != spk._node_name]
+
+
+def _openai_key() -> str | None:
+    with open(CONFIG_PATH, "rb") as f:
+        return backends.openai_key(tomllib.load(f))
+
+
+@app.get("/bench")
+def bench_status(full: bool = True):
+    """What the bench can run, and whether it is recording. full=false is only the recording state,
+    for polling — listing the engines imports the backends and asks openai for its models."""
+    status = {
+        "recording": bench.recorder.active,
+        "seconds": round(bench.recorder.seconds, 1),
+        "max_seconds": bench.MAX_RECORD_SECONDS,
+        "asleep": spk.is_asleep(),
+    }
+    if not full:
+        return status
+    loaded = spk.ctx.transcribe_model if spk.ctx else None
+    return {
+        **status,
+        "wake_models": [{"path": p, "label": os.path.relpath(p, bench.WAKE_MODEL_DIR)} for p in bench.wake_models()],
+        "engines": bench.engines(loaded, _bench_workers(), _openai_key()),
+        "threshold": spk.ctx.wake_threshold if spk.ctx else 0.5,
+        "triggers": spk.ctx.wake_triggers if spk.ctx else 1,
+    }
+
+
+class BenchRecordRequest(BaseModel):
+    recording: bool
+
+
+@app.post("/bench/record")
+def bench_record(req: BenchRecordRequest):
+    """Start or stop recording the mic, as the wake word model hears it. Stopping saves the clip."""
+    if req.recording:
+        if spk.ctx is None or spk.ctx.worker_mode:
+            raise HTTPException(status_code=503, detail="no mic on a worker")
+        bench.recorder.start()
+        spk.log("bench: recording the mic")
+        return {"recording": True}
+    audio = bench.recorder.stop()
+    if not len(audio):
+        return {"recording": False, "name": None, "seconds": 0}
+    name = bench.save_clip(audio)
+    spk.log(f"bench: saved {name} ({len(audio) / bench.SAMPLE_RATE:.1f}s)")
+    return {"recording": False, "name": name, "seconds": round(len(audio) / bench.SAMPLE_RATE, 2)}
+
+
+@app.post("/bench/upload")
+async def bench_upload(audio: UploadFile = File(...)):
+    """A wav recorded elsewhere, converted to 16 kHz mono and kept with the bench clips."""
+    try:
+        rate, data = wavfile.read(io.BytesIO(await audio.read()))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"not a wav file: {e}")
+    name = bench.save_clip(data, rate)
+    return {"name": name}
+
+
+class BenchRunRequest(BaseModel):
+    kind: str
+    name: str
+    wake_models: list[str] = []
+    engines: list[str] = []
+
+
+@app.post("/bench/run")
+def bench_run(req: BenchRunRequest):
+    path = _clip_path(req.kind, req.name)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="no such recording")
+    loaded = spk.ctx.transcribe_model if spk.ctx else None
+    try:
+        result = bench.run(bench.load_clip(str(path)), req.wake_models, req.engines,
+                           spk.ctx.wake_threshold if spk.ctx else 0.5, spk.ctx.wake_triggers if spk.ctx else 1,
+                           loaded, _openai_key(), log=spk.log)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"kind": req.kind, "name": req.name, **result}
 
 
 @app.get("/library")
@@ -531,6 +628,12 @@ async def status():
 @app.get("/system")
 def system():
     return sysinfo.snapshot()
+
+
+@app.get("/audio-diagnostics")
+def audio_diagnostics():
+    """ALSA and PipeWire's view of the audio devices: what is open, and who holds it."""
+    return audio_diag.report()
 
 
 @app.get("/peers")

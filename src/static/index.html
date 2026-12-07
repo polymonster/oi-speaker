@@ -84,6 +84,15 @@
   #sys-stats .warn { color: #fa7; }
   #sys-stats .err { color: #f66; }
   #version { color: #333; font-size: 0.8em; margin: 4px 0 12px; }
+  #audio-diag { font-size: 0.78em; line-height: 1.6; margin-bottom: 8px; }
+  #audio-diag .ad-group { color: #444; margin-top: 6px; }
+  #audio-diag .ad-row { display: flex; gap: 10px; color: #888; white-space: nowrap; overflow: hidden; }
+  #audio-diag .ad-row > span { overflow: hidden; text-overflow: ellipsis; }
+  #audio-diag .ad-dot { width: 1em; flex-shrink: 0; }
+  #audio-diag .on { color: #fa7; }
+  #audio-diag .off { color: #444; }
+  #audio-diag .ok { color: #afa; }
+  #audio-diag .dim { color: #555; }
 
   /* settings */
   #settings { overflow-y: auto; overflow-x: hidden; }
@@ -98,7 +107,19 @@
   .eye-btn { background: #1a1a1a; border: 1px solid #333; border-left: none; color: #444; padding: 0 10px; cursor: pointer; flex-shrink: 0; display: flex; align-items: center; }
   .eye-btn:hover { color: #aaa; }
   .eye-btn svg { display: block; }
-  .setting select { appearance: none; cursor: pointer; }
+  /* dropdowns: our own list in place of the os menu, the <select> kept hidden underneath */
+  .dd { position: relative; width: 100%; }
+  .dd-native { display: none !important; }
+  .dd-btn { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 8px 10px; font-family: 'Cousine', monospace; font-size: 1em; cursor: pointer; text-align: left; outline: none; }
+  .dd-btn:hover, .dd-btn:focus-visible, .dd.open .dd-btn { border-color: #555; }
+  .dd-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dd-btn svg { width: 12px; height: 12px; color: #666; flex-shrink: 0; transition: transform 0.15s; }
+  .dd.open .dd-btn svg { transform: rotate(180deg); }
+  .dd-list { display: none; position: fixed; z-index: 300; background: #1a1a1a; border: 1px solid #555; max-height: 280px; overflow-y: auto; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); font-family: 'Cousine', monospace; }
+  .dd.open .dd-list { display: block; }
+  .dd-opt { padding: 7px 10px; cursor: pointer; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dd-opt.hl { background: #262626; color: #eee; }
+  .dd-opt.sel { color: #afa; }
   .section-header { color: #444; font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.1em; margin: 20px 0 10px; border-bottom: 1px solid #1e1e1e; padding-bottom: 6px; }
   .hint-block { margin-bottom: 8px; }
   .hint-row { display: flex; gap: 8px; align-items: center; }
@@ -177,11 +198,38 @@
   .rec-row button.on { border-color: #afa; color: #afa; }
   .rec-row button.del:hover { border-color: #f66; color: #f66; }
   .rec-empty { color: #444; padding: 8px 0; }
+  .rec-row button.bench-btn { border-color: #345; color: #7af; }
+
+  /* bench */
+  #bench-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+  #bench-toolbar button, .bench-upload { background: none; border: 1px solid #333; color: #888; padding: 4px 10px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.85em; }
+  #bench-toolbar button:hover, .bench-upload:hover { border-color: #555; color: #eee; }
+  #bench-rec.on { border-color: #f66; color: #f66; }
+  #bench-status { color: #555; font-size: 0.8em; }
+  .bench-note { color: #444; font-size: 0.75em; line-height: 1.5; margin-bottom: 8px; }
+  .bench-pick { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; }
+  .bench-pick > span { color: #555; font-size: 0.75em; width: 6.5em; flex-shrink: 0; }
+  .bench-pick > div { display: flex; flex-wrap: wrap; gap: 4px; }
+  .bench-pick button { background: none; border: 1px solid #2a2a2a; color: #555; padding: 3px 8px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.75em; }
+  .bench-pick button.on { border-color: #7af; color: #7af; }
+  #bench-results { margin: 8px 0 4px; }
+  .bench-card { border: 1px solid #222; padding: 8px 12px; margin-bottom: 8px; font-size: 0.8em; }
+  .bench-head { color: #888; margin-bottom: 6px; }
+  .bench-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 3px 0; border-top: 1px solid #1a1a1a; }
+  .bench-name { color: #aaa; min-width: 12em; }
+  .bench-num { color: #555; }
+  .bench-num b { color: #ccc; font-weight: normal; }
+  .bench-hit { color: #afa; }
+  .bench-miss { color: #555; }
+  .bench-err { color: #f66; }
+  .bench-text { color: #7af; flex-basis: 100%; word-break: break-word; }
+  .bench-spark { width: 100%; height: 28px; display: block; }
 
   /* alarms, timers and sleep, at the top of settings */
   .alarm-card { border: 1px solid #222; padding: 12px 14px; margin-bottom: 10px; }
   .alarm-card.off { opacity: 0.45; }
-  .alarm-top { display: flex; align-items: center; gap: 10px; }
+  .alarm-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sleep-to { color: #555; }
   .alarm-time { background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 4px 8px; font-family: 'Cousine', monospace; font-size: 1.6em; outline: none; color-scheme: dark; }
   .alarm-label { flex: 1; min-width: 0; background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 8px 10px; font-family: 'Cousine', monospace; font-size: 1em; outline: none; }
   .alarm-time:focus, .alarm-label:focus { border-color: #555; }
@@ -191,7 +239,7 @@
   .alarm-days button.on { border-color: #afa; color: #afa; }
   .alarm-days .days-note { color: #555; font-size: 0.8em; align-self: center; margin-left: 6px; }
   .sound-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .sound-row select { flex: 1; min-width: 0; background: #1a1a1a; border: 1px solid #333; color: #eee; padding: 8px 10px; font-family: 'Cousine', monospace; font-size: 1em; outline: none; appearance: none; cursor: pointer; }
+  .sound-row .dd { flex: 1; min-width: 0; width: auto; }
   .sound-row label { color: #666; font-size: 0.85em; display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .preview-btn { background: none; border: 1px solid #333; color: #888; padding: 8px 12px; cursor: pointer; font-family: 'Cousine', monospace; flex-shrink: 0; }
   .preview-btn:hover, .preview-btn.on { border-color: #555; color: #eee; }
@@ -210,13 +258,7 @@
 
   /* desktop overrides */
   @media (min-width: 768px) {
-    html, body { height: auto; overflow: auto; }
-    body { max-width: 760px; margin: 40px auto; display: block; font-size: 16px; }
-    section.active { display: block; flex: none; overflow: visible; }
-    #settings { overflow-y: visible; }
-    #chat-log { flex: none; height: 420px; }
-    #chat-form { padding-bottom: 0; }
-    #console-log { height: 520px; flex: none; }
+    body { max-width: 760px; margin: 0 auto; padding-top: 24px; font-size: 16px; }
     body.has-player { padding-bottom: 80px; }
     #tl-canvas { height: 280px; }
     #tl-markers { height: 240px; flex: none; }
@@ -244,6 +286,8 @@
 <section id="timeline">
   <div id="sys-stats"></div>
   <div id="version"></div>
+  <div class="section-header">audio devices</div>
+  <div id="audio-diag"></div>
   <div id="tl-toolbar">
     <button id="tl-capture" onclick="toggleCapture()">capture off</button>
     <button class="tl-win" onclick="setWindow(10, this)">10s</button>
@@ -269,11 +313,24 @@
   </div>
   <div id="console-log"></div>
 
+  <div class="section-header">bench</div>
+  <div id="bench-toolbar">
+    <button id="bench-rec" onclick="toggleBenchRecord()">&#9679; record</button>
+    <label class="bench-upload">upload wav<input type="file" accept=".wav,audio/wav" onchange="uploadBench(this)" hidden></label>
+    <span id="bench-status"></span>
+  </div>
+  <div class="bench-note">record through the speaker's mic (the wake word won't answer while it records) or upload
+    a wav, then press bench on any recording below to run it through the models picked here</div>
+  <div class="bench-pick"><span>wake</span><div id="bench-wake"></div></div>
+  <div class="bench-pick"><span>transcribe</span><div id="bench-engines"></div></div>
+  <div id="bench-results"></div>
+
   <div class="section-header">recordings</div>
   <div id="rec-toolbar">
     <button class="rec-kind on" data-kind="wakes" onclick="setRecKind('wakes', this)">wakes</button>
     <button class="rec-kind" data-kind="false_positives" onclick="setRecKind('false_positives', this)">false positives</button>
     <button class="rec-kind" data-kind="positives" onclick="setRecKind('positives', this)">positives</button>
+    <button class="rec-kind" data-kind="bench" onclick="setRecKind('bench', this)">bench</button>
     <button onclick="loadRecordings()">refresh</button>
     <span id="rec-count"></span>
   </div>
@@ -293,14 +350,9 @@
   <div class="alarm-card" id="sleep-card">
     <div class="alarm-top">
       <input type="checkbox" class="alarm-toggle" id="sleep-enabled" aria-label="sleep schedule on">
-      <span style="color:#666;font-size:0.85em;">sleep at</span>
-      <input type="time" class="alarm-time" id="sleep-start">
-      <span style="color:#666;font-size:0.85em;">wake at</span>
-      <input type="time" class="alarm-time" id="sleep-end">
-    </div>
-    <div style="color:#555;font-size:0.8em;margin-top:10px;line-height:1.5;">
-      asleep, the speaker stops playing and stops listening for the wake word. the web page still
-      works. it wakes at the end time, from the moon in the player bar, or when an alarm or timer goes off.
+      <input type="time" class="alarm-time" id="sleep-start" aria-label="sleep at">
+      <span class="sleep-to">to</span>
+      <input type="time" class="alarm-time" id="sleep-end" aria-label="wake at">
     </div>
   </div>
   <div id="alarms-feedback"></div>
@@ -361,7 +413,7 @@ function show(id, btn) {
   btn.classList.add('active');
   if (id === 'settings') { loadAlarms(); syncSpeakers(); flushSettingsSave().then(loadSettings); }
   else { stopPreview(); flushSettingsSave(); }
-  if (id === 'timeline') { startTimeline(); loadRecordings(); syncSystem(); } else { stopTimeline(); stopRecording(); }
+  if (id === 'timeline') { startTimeline(); loadRecordings(); syncSystem(); syncAudioDiag(); loadBench(); } else { stopTimeline(); stopRecording(); }
 }
 
 // chat
@@ -738,6 +790,11 @@ const FIXED_OPTIONS = {
   'audio.aec_mode': ['off', 'xvf', 'pipewire'],
 };
 
+// on/off settings that read better as a choice of two: [label, the false choice, the true choice]
+const BOOL_CHOICES = {
+  'audio.mono_output': ['audio.channels', 'stereo', 'mono'],
+};
+
 function renderObj(container, obj, path) {
   for (const [key, val] of Object.entries(obj)) {
     if (key === 'hints' || key === 'meta' || ((key === 'llm' || BACKEND_KINDS.includes(key)) && path.length === 0)) {
@@ -757,7 +814,11 @@ function renderObj(container, obj, path) {
       const deviceOptions = fullPath === 'audio.input_device' ? audioDevices.inputs
                           : fullPath === 'audio.output_device' ? audioDevices.outputs
                           : FIXED_OPTIONS[fullPath] || null;
-      if (typeof val === 'boolean') {
+      if (BOOL_CHOICES[fullPath]) {
+        const [label, off, on] = BOOL_CHOICES[fullPath];
+        const opts = [on, off].map(o => `<option value="${o}"${(o === on) === val ? ' selected' : ''}>${o}</option>`).join('');
+        div.innerHTML = `<label>${label}</label><select data-path="${fullPath}" data-bool-true="${on}">${opts}</select>`;
+      } else if (typeof val === 'boolean') {
         div.innerHTML = `<label>${fullPath}</label><input type="checkbox" data-path="${fullPath}"${val ? ' checked' : ''}>`;
       } else if (deviceOptions && deviceOptions.length > 0) {
         const opts = deviceOptions.map(name => {
@@ -1105,6 +1166,8 @@ function collectPaths(root) {
     const orig = obj[lastKey];
     obj[lastKey] = input.type === 'checkbox'
       ? input.checked
+      : input.dataset.boolTrue
+        ? input.value === input.dataset.boolTrue
       : Array.isArray(orig)
         ? input.value.split(',').map(s => s.trim()).filter(Boolean)
         : input.value;
@@ -1235,7 +1298,9 @@ async function loadRecordings() {
   bumpRecCount(0);
   list.replaceChildren();
   if (!folder.clips.length) {
-    list.innerHTML = '<div class="rec-empty">nothing recorded here yet. turn it on under settings, training → record</div>';
+    list.innerHTML = recKind === 'bench'
+      ? '<div class="rec-empty">no bench clips yet. record or upload one above</div>'
+      : '<div class="rec-empty">nothing recorded here yet. turn it on under settings, training → record</div>';
     return;
   }
   for (const clip of folder.clips) {
@@ -1251,10 +1316,15 @@ async function loadRecordings() {
     const play = document.createElement('button');
     play.textContent = 'play';
     play.onclick = () => playRecording(clip.name, play);
-    row.append(when, len, play);
+    const benchBtn = document.createElement('button');
+    benchBtn.className = 'bench-btn';
+    benchBtn.textContent = 'bench';
+    benchBtn.title = 'run through the models picked under bench';
+    benchBtn.onclick = () => runBench(recKind, clip.name, benchBtn);
+    row.append(when, len, play, benchBtn);
     // sort into the other folders: a wake is either a real one or a false one
     for (const [kind, label] of Object.entries(REC_KINDS)) {
-      if (kind === recKind || kind === 'wakes') continue;
+      if (recKind === 'bench' || kind === recKind || kind === 'wakes') continue;
       const mv = document.createElement('button');
       mv.textContent = `→ ${label.replace('false positives', 'false')}`;
       mv.title = `move to ${label}`;
@@ -1275,6 +1345,213 @@ async function loadRecordings() {
     more.textContent = `showing the newest ${folder.clips.length} of ${folder.total}`;
     list.append(more);
   }
+}
+
+// bench: time the wake word and transcribe models on a recorded clip
+const BENCH_PICKS_KEY = 'bench-picks';
+let benchInfo = null;
+let benchPicks = JSON.parse(localStorage.getItem(BENCH_PICKS_KEY) || 'null');  // {wake: [], engines: []}
+let benchPoll = null;
+
+async function loadBench() {
+  try {
+    const res = await fetch('/bench');
+    if (!res.ok) throw new Error(res.status);
+    benchInfo = await res.json();
+  } catch (e) {
+    document.getElementById('bench-status').textContent = `bench unavailable: ${e.message}`;
+    return;
+  }
+  if (!benchPicks) benchPicks = { wake: benchInfo.wake_models.slice(0, 1).map(m => m.path), engines: ['loaded'] };
+  renderBenchPicks('bench-wake', benchInfo.wake_models.map(m => ({ id: m.path, label: m.label })), 'wake');
+  renderBenchPicks('bench-engines', benchInfo.engines, 'engines');
+  renderBenchRecording(benchInfo.recording, benchInfo.seconds);
+  if (benchInfo.recording && !benchPoll) benchPoll = setInterval(pollBenchRecording, 500);
+}
+
+function renderBenchPicks(containerId, items, key) {
+  const el = document.getElementById(containerId);
+  el.replaceChildren();
+  if (!items.length) {
+    el.innerHTML = '<span class="bench-miss" style="font-size:0.75em">none found</span>';
+    return;
+  }
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.textContent = item.label;
+    btn.classList.toggle('on', benchPicks[key].includes(item.id));
+    btn.onclick = () => {
+      const picked = benchPicks[key];
+      benchPicks[key] = picked.includes(item.id) ? picked.filter(p => p !== item.id) : [...picked, item.id];
+      btn.classList.toggle('on', benchPicks[key].includes(item.id));
+      localStorage.setItem(BENCH_PICKS_KEY, JSON.stringify(benchPicks));
+    };
+    el.appendChild(btn);
+  }
+}
+
+function renderBenchRecording(recording, seconds) {
+  const btn = document.getElementById('bench-rec');
+  btn.classList.toggle('on', recording);
+  btn.innerHTML = recording ? '&#9632; stop' : '&#9679; record';
+  const status = document.getElementById('bench-status');
+  if (recording) {
+    status.textContent = `recording ${seconds.toFixed(1)}s / ${benchInfo.max_seconds}s`
+      + (benchInfo.asleep ? ' (asleep, the mic is closed — wake it first)' : '');
+  }
+}
+
+async function pollBenchRecording() {
+  try {
+    const d = await fetch('/bench?full=false').then(r => r.json());
+    benchInfo = { ...benchInfo, ...d };
+    renderBenchRecording(d.recording, d.seconds);
+    if (!d.recording) { clearInterval(benchPoll); benchPoll = null; }
+  } catch {}
+}
+
+async function toggleBenchRecord() {
+  const recording = !(benchInfo && benchInfo.recording);
+  const res = await fetch('/bench/record', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recording })
+  });
+  const status = document.getElementById('bench-status');
+  if (!res.ok) { status.textContent = `record failed: ${(await res.json().catch(() => ({}))).detail || res.status}`; return; }
+  const d = await res.json();
+  benchInfo.recording = recording;
+  if (recording) {
+    renderBenchRecording(true, 0);
+    if (!benchPoll) benchPoll = setInterval(pollBenchRecording, 500);
+    return;
+  }
+  clearInterval(benchPoll); benchPoll = null;
+  renderBenchRecording(false, 0);
+  status.textContent = d.name ? `saved ${d.seconds}s clip` : 'nothing recorded — is the speaker awake?';
+  if (d.name) showBenchClips();
+}
+
+async function uploadBench(input) {
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  const form = new FormData();
+  form.append('audio', file);
+  const status = document.getElementById('bench-status');
+  status.textContent = 'uploading...';
+  const res = await fetch('/bench/upload', { method: 'POST', body: form });
+  status.textContent = res.ok ? `uploaded ${file.name}` : `upload failed: ${(await res.json().catch(() => ({}))).detail || res.status}`;
+  if (res.ok) showBenchClips();
+}
+
+function showBenchClips() {
+  setRecKind('bench', document.querySelector('.rec-kind[data-kind="bench"]'));
+}
+
+async function runBench(kind, name, btn) {
+  if (!benchPicks || (!benchPicks.wake.length && !benchPicks.engines.length)) {
+    alert('pick a wake model or a transcribe engine under bench first');
+    return;
+  }
+  const status = document.getElementById('bench-status');
+  status.textContent = `benching ${name}... loading a model can take a while`;
+  btn.disabled = true;
+  try {
+    const res = await fetch('/bench/run', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, name, wake_models: benchPicks.wake, engines: benchPicks.engines })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || res.status);
+    status.textContent = '';
+    renderBenchResult(d);
+  } catch (e) {
+    status.textContent = `bench failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function fmtMs(ms) { return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`; }
+
+function benchSpan(cls, html) {
+  const span = document.createElement('span');
+  span.className = cls;
+  span.innerHTML = html;
+  return span;
+}
+
+function drawSpark(canvas, scores, threshold) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const c = canvas.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.strokeStyle = '#456';
+  c.setLineDash([3, 4]);
+  const ty = Math.round(h * (1 - threshold)) + 0.5;
+  c.beginPath(); c.moveTo(0, ty); c.lineTo(w, ty); c.stroke();
+  c.setLineDash([]);
+  c.strokeStyle = '#7af';
+  c.beginPath();
+  scores.forEach((s, i) => {
+    const x = scores.length > 1 ? i / (scores.length - 1) * w : 0, y = h * (1 - s);
+    if (i) c.lineTo(x, y); else c.moveTo(x, y);
+  });
+  c.stroke();
+}
+
+function renderBenchResult(d) {
+  const card = document.createElement('div');
+  card.className = 'bench-card';
+  const head = document.createElement('div');
+  head.className = 'bench-head';
+  head.textContent = `${d.kind}/${d.name} · ${d.seconds}s · ${new Date().toLocaleTimeString()}`;
+  card.appendChild(head);
+  const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+  const sparks = [];
+  for (const w of d.wake) {
+    const row = document.createElement('div');
+    row.className = 'bench-row';
+    row.appendChild(benchSpan('bench-name', 'wake ' + esc(w.model)));
+    if (w.error) {
+      row.appendChild(benchSpan('bench-err', esc(w.error)));
+    } else {
+      row.appendChild(w.trigger_at != null
+        ? benchSpan('bench-hit', `woke at ${w.trigger_at.toFixed(2)}s`)
+        : benchSpan('bench-miss', 'no wake'));
+      row.appendChild(benchSpan('bench-num', `peak <b>${w.peak.toFixed(2)}</b> at ${w.peak_at}s`));
+      row.appendChild(benchSpan('bench-num', `<b>${w.ms_per_chunk}ms</b> / 80ms chunk`));
+      row.appendChild(benchSpan('bench-num', `load ${fmtMs(w.load_ms)}`));
+      const spark = document.createElement('canvas');
+      spark.className = 'bench-spark';
+      spark.title = `score per 80ms chunk, dashed line at the threshold ${w.threshold}`;
+      row.appendChild(spark);
+      sparks.push([spark, w]);
+    }
+    card.appendChild(row);
+  }
+  for (const t of d.transcribe) {
+    const row = document.createElement('div');
+    row.className = 'bench-row';
+    row.appendChild(benchSpan('bench-name', esc(t.engine)));
+    if (t.error) {
+      row.appendChild(benchSpan('bench-err', esc(t.error)));
+    } else {
+      // the real time factor: under 1 is faster than the clip plays
+      const best = Math.min(...t.runs_ms);
+      row.appendChild(benchSpan('bench-num', t.runs_ms.map(ms => `<b>${fmtMs(ms)}</b>`).join(' / ')
+        + ` · ${(best / 1000 / d.seconds).toFixed(2)}× real time`));
+      if (t.load_ms != null) row.appendChild(benchSpan('bench-num', `load ${fmtMs(t.load_ms)}`));
+      row.appendChild(benchSpan('bench-text', t.text ? `“${esc(t.text)}”` : '<span class="bench-miss">(nothing heard)</span>'));
+    }
+    card.appendChild(row);
+  }
+  const results = document.getElementById('bench-results');
+  results.prepend(card);
+  for (const [spark, w] of sparks) drawSpark(spark, w.scores, w.threshold);
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 // play history, popped up from the player bar
@@ -1688,6 +1965,87 @@ async function syncSystem() {
   } catch {}
 }
 
+// audio devices, under diagnostics: what holds the output open
+function adRow(cells) {
+  const row = document.createElement('div');
+  row.className = 'ad-row';
+  for (const [text, cls] of cells) {
+    const span = document.createElement('span');
+    if (cls) span.className = cls;
+    span.textContent = text;
+    row.appendChild(span);
+  }
+  return row;
+}
+
+function adGroup(label) {
+  const el = document.createElement('div');
+  el.className = 'ad-group';
+  el.textContent = label;
+  return el;
+}
+
+async function syncAudioDiag() {
+  if (!document.getElementById('timeline').classList.contains('active')) return;
+  const el = document.getElementById('audio-diag');
+  let d;
+  try {
+    const res = await fetch('/audio-diagnostics');
+    if (!res.ok) { el.textContent = 'unavailable'; return; }
+    d = await res.json();
+  } catch { return; }
+  if (d.note) { el.textContent = d.note; el.className = 'dim'; return; }
+  const out = [];
+
+  out.push(adGroup('alsa'));
+  for (const p of d.alsa || []) {
+    const open = p.state !== 'closed';
+    const detail = open ? [p.rate && `${p.rate}Hz`, p.format, p.channels && `${p.channels}ch`].filter(Boolean).join(' ') : '';
+    out.push(adRow([
+      [open ? '●' : '○', 'ad-dot ' + (open ? 'on' : 'off')],
+      [`${p.card} ${p.device}`, ''],
+      [p.direction, 'dim'],
+      [p.state.toLowerCase(), open ? 'on' : 'off'],
+      [detail, 'dim'],
+      [open && p.process ? `held by ${p.process} (${p.pid})` : '', ''],
+    ]));
+  }
+
+  const pw = d.pulse;
+  if (pw && pw.error) out.push(adRow([['pipewire: ' + pw.error, 'on']]));
+  else if (pw) {
+    out.push(adGroup('sinks'));
+    for (const s of pw.sinks) {
+      out.push(adRow([[s.name === pw.default_sink ? '★' : '', 'ad-dot ok'], [s.name, ''],
+        [s.state.toLowerCase(), s.state === 'RUNNING' ? 'on' : 'off']]));
+    }
+    out.push(adGroup('playing'));
+    if (!pw.playing.length) out.push(adRow([['', 'ad-dot'], ['nothing', 'off']]));
+    for (const s of pw.playing) {
+      out.push(adRow([['▸', 'ad-dot ' + (s.corked ? 'off' : 'on')], [s.name, ''], [`→ ${s.to}`, 'dim'],
+        [s.corked ? 'paused' : '', 'off'], [s.module ? `module ${s.module}` : '', 'dim']]));
+    }
+    out.push(adGroup('recording'));
+    if (!pw.recording.length) out.push(adRow([['', 'ad-dot'], ['nothing', 'off']]));
+    for (const s of pw.recording) {
+      out.push(adRow([['◂', 'ad-dot ' + (s.corked ? 'off' : 'on')], [s.name, ''], [`← ${s.from}`, 'dim'],
+        [s.corked ? 'paused' : '', 'off']]));
+    }
+    if (pw.modules.length) {
+      out.push(adGroup('modules'));
+      for (const m of pw.modules) out.push(adRow([['', 'ad-dot'], [`${m.id} ${m.name}`, ''], [m.args, 'dim']]));
+    }
+  }
+  const park = d.park;
+  if (park && park.canceller && park.output) {
+    out.push(adGroup('echo canceller output'));
+    out.push(adRow([['', 'ad-dot'], park.parked
+      ? [`parked, ${park.output} free to sleep`, 'ok']
+      : [`open on ${park.output}` + (park.idle_for != null ? `, quiet ${park.idle_for}s of ${park.park_after}s` : ''), 'on']]));
+  }
+  el.replaceChildren(...out);
+}
+
 // player bar
 const ICONS = {
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
@@ -1822,6 +2180,133 @@ function toggleHistoryPop(e) {
   if (open) loadPlayHistory();
 }
 
+// dropdowns: every <select> is drawn as our own list, styled like the rest of the page, rather than
+// the os menu (a system popup in another font on a mac). the select stays in the page, hidden, as the
+// source of truth — code reads and sets .value and listens for change on it exactly as before
+const DD_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+const SELECT_VALUE = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+let ddOpen = null;  // {wrap, close} of the dropdown that is open
+
+function closeDropdown() {
+  if (ddOpen) ddOpen.close();
+}
+
+function enhanceSelect(sel) {
+  if (sel.dataset.dd) return;
+  sel.dataset.dd = '1';
+  const wrap = document.createElement('div');
+  wrap.className = 'dd';
+  sel.parentNode.insertBefore(wrap, sel);
+  sel.classList.add('dd-native');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'dd-btn';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  const label = document.createElement('span');
+  label.className = 'dd-label';
+  btn.append(label);
+  btn.insertAdjacentHTML('beforeend', DD_CHEVRON);
+  const list = document.createElement('div');
+  list.className = 'dd-list';
+  list.setAttribute('role', 'listbox');
+  wrap.append(sel, btn, list);
+
+  const sync = () => { label.textContent = sel.selectedOptions[0]?.textContent ?? ''; };
+  sync();
+  sel.addEventListener('change', sync);
+  // code that sets .value directly fires no event, so catch the set itself
+  Object.defineProperty(sel, 'value', {
+    configurable: true,
+    get() { return SELECT_VALUE.get.call(this); },
+    set(v) { SELECT_VALUE.set.call(this, v); sync(); },
+  });
+
+  let hl = -1;
+  const items = () => [...list.children];
+  const highlight = i => {
+    const all = items();
+    if (!all.length) return;
+    hl = (i + all.length) % all.length;
+    all.forEach((el, j) => el.classList.toggle('hl', j === hl));
+    all[hl].scrollIntoView({ block: 'nearest' });
+  };
+  const choose = i => {
+    const opt = sel.options[i];
+    close();
+    btn.focus();
+    if (!opt || opt.value === sel.value) return;
+    sel.value = opt.value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const close = () => {
+    wrap.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    if (ddOpen && ddOpen.wrap === wrap) ddOpen = null;
+  };
+  const open = () => {
+    closeDropdown();
+    closePopouts();
+    list.replaceChildren(...[...sel.options].map((o, i) => {
+      const el = document.createElement('div');
+      el.className = 'dd-opt' + (o.selected ? ' sel' : '');
+      el.setAttribute('role', 'option');
+      el.textContent = o.textContent;
+      el.onmouseenter = () => highlight(i);
+      el.onclick = e => { e.stopPropagation(); choose(i); };
+      return el;
+    }));
+    // fixed, so a scrolling settings page cannot clip it; opens upward when there is no room below
+    // (the player bar sits along the bottom)
+    const r = btn.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 80, above = r.top - 8;
+    const up = below < Math.min(280, list.scrollHeight || 280) && above > below;
+    Object.assign(list.style, {
+      left: `${r.left}px`, width: `${r.width}px`,
+      top: up ? '' : `${r.bottom - 1}px`, bottom: up ? `${window.innerHeight - r.top - 1}px` : '',
+      maxHeight: `${Math.max(120, Math.min(280, up ? above : below))}px`,
+    });
+    wrap.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    ddOpen = { wrap, close };
+    highlight(Math.max(0, sel.selectedIndex));
+  };
+
+  btn.onclick = e => {
+    e.stopPropagation();
+    if (wrap.classList.contains('open')) close(); else open();
+  };
+  btn.onkeydown = e => {
+    const isOpen = wrap.classList.contains('open');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen) open(); else highlight(hl + (e.key === 'ArrowDown' ? 1 : -1));
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (isOpen) choose(hl); else open();
+    } else if (e.key === 'Escape' && isOpen) {
+      e.stopPropagation();
+      close();
+    } else if (e.key === 'Tab' && isOpen) {
+      close();
+    }
+  };
+}
+
+// selects are built all over (settings, alarms, backends), so pick them up wherever they appear
+new MutationObserver(records => {
+  for (const r of records) for (const n of r.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    if (n.tagName === 'SELECT') enhanceSelect(n);
+    else n.querySelectorAll?.('select').forEach(enhanceSelect);
+  }
+}).observe(document.body, { childList: true, subtree: true });
+document.querySelectorAll('select').forEach(enhanceSelect);
+document.addEventListener('click', closeDropdown);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDropdown(); });
+// the list is placed against the window, so it would float away from its button
+window.addEventListener('resize', closeDropdown);
+document.addEventListener('scroll', e => { if (!(ddOpen && ddOpen.wrap.contains(e.target))) closeDropdown(); }, true);
+
 function closePopouts() {
   document.getElementById('vol-pop').classList.remove('on');
   document.getElementById('history-pop').classList.remove('on');
@@ -1899,6 +2384,7 @@ async function updateStatus() {
   await syncConsole();
   await syncSpeakers();
   await syncSystem();
+  await syncAudioDiag();
   await syncControls();
 }
 setInterval(updateStatus, 2000);

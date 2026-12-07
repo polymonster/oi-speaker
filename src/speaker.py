@@ -43,6 +43,7 @@ from enum import Enum, auto
 import aec_reference
 import alarms
 import backends
+import bench
 import library
 import offload
 import transcribe
@@ -572,6 +573,7 @@ class _Alarms:
     def ring(self, name: str, sound: str, announce: str | None = None, snooze: bool = True):
         # the wake word is how a ring is stopped, so anything that rings has to wake the speaker
         wake_up(f"{name} ringing")
+        _output_needed()
         player = mpv.MPV(vid=False, terminal=False, audio_channels="mono" if _mono_output else "auto-safe")
         ring = _Ring(sound, announce, snooze, threading.Event(), player)
         with self._lock:
@@ -756,6 +758,7 @@ class _Interval:
         return f"interval timer started: {rounds} rounds of {work}s work and {rest}s rest, {total // 60}m {total % 60}s in all"
 
     def _run(self, stop: threading.Event, origin: float, beeps: list[tuple[float, str]], rounds: int):
+        _output_needed()
         player = mpv.MPV(vid=False, terminal=False, audio_channels="mono" if _mono_output else "auto-safe")
         try:
             for offset, tone in beeps:
@@ -1107,12 +1110,26 @@ def _flush_stream(stream, sample_rate: int):
 
 
 
+def _output_busy() -> bool:
+    """A quiet moment that a sound is about to end: a turn in progress, or an interval timer between
+    beeps. The echo canceller keeps the output open through these rather than parking it."""
+    in_turn = ctx is not None and ctx.speaker_state not in (SpeakerState.LISTEN_FOR_WAKE, SpeakerState.VAD_RECORD)
+    # music paused for hours is not in this: resume_playback() brings the output back itself
+    return in_turn or _interval.status() is not None
+
+
+def _output_needed():
+    """Before any sound: the echo canceller may have let go of the output while nothing played."""
+    aec_reference.output_needed(log)
+
+
 def _test_tone(dev, dev_index: int, sample_rate: int):
     """Play a 440 Hz test tone on the given output device."""
     # generate a simple 440hz test tone
     duration = 2.0
     t = np.linspace(0, duration, int(sample_rate * duration))
     tone = (np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)
+    _output_needed()
     dev.play(tone, samplerate=sample_rate, device=dev_index)
     dev.wait()
 
@@ -1149,6 +1166,8 @@ def _read_audio(stream, chunk_size16: int, sample_rate: int) -> np.ndarray:
         scaled = flat.astype(np.float32) / 32768.0
         _levels.append(float(np.sqrt(np.mean(scaled * scaled))), float(np.abs(scaled).max()))
         _levels.append_audio(flat)
+    if bench.recorder.active:
+        bench.recorder.append(flat)
     return flat
 
 
@@ -1295,7 +1314,10 @@ def _listen_for_wake(wake_model, stream, sample_rate: int,
             if score >= 0.01:
                 if "--verbose" in sys.argv:
                     log(f"[wakeword] score: {score:.3f} ({hits}/{num_triggers})")
-            if hits >= num_triggers:
+            if hits >= num_triggers and bench.recorder.active:
+                # recording a bench clip: the wake word is what is being recorded, not a request
+                score_window.clear()
+            elif hits >= num_triggers:
                 log("ello mate!")
                 mark("wake", f"score {score:.2f}")
                 if rolling_buffer is not None:
@@ -1878,6 +1900,7 @@ def _speak(text: str, cancel: threading.Event | None = None):
         return
     out = ctx.audio_context
     resampled = _resample_audio(audio, voice_rate, out.output_sample_rate)
+    _output_needed()
     dev.play(resampled, samplerate=out.output_sample_rate, device=out.output_dev_index)
     done = threading.Event()
     threading.Thread(target=lambda: (dev.wait(), done.set()), daemon=True).start()
@@ -2029,6 +2052,7 @@ def _player_loop():
                 url = urls[0]
                 log(f"play_url: {url[:80]}..." + (f" (+{len(urls) - 1} queued)" if len(urls) > 1 else ""))
                 current = watch  # bound now — the callbacks must not see a later play's watch
+                _output_needed()
                 player = mpv.MPV(vid=False, terminal=False,
                                  user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                                  cache=True,
@@ -2061,6 +2085,7 @@ def _player_loop():
                 _stop()
                 path, cleanup_dir = args[0], args[1]
                 log(f"playing: {path}")
+                _output_needed()
                 player = mpv.MPV(vid=False, terminal=False,
                                  audio_channels="mono" if _mono_output else "auto-safe",
                                  log_handler=lambda level, component, message: print(f"[mpv/{component}] {level}: {message}"),
@@ -2258,6 +2283,7 @@ def _play_oneshot_audio_file(path: str) -> threading.Thread:
     """Play a local audio file once in a background thread without affecting the main player.
     Returns the thread, so a caller that must not talk over it can join it."""
     def _run():
+        _output_needed()
         player = mpv.MPV(vid=False, terminal=False,
                          audio_channels="mono" if _mono_output else "auto-safe")
         player.play(path)
@@ -2302,6 +2328,8 @@ def go_to_sleep(reason: str = ""):
     _woken.clear()
     _asleep.set()
     stop_playback()
+    # let go of the output straight away rather than after the idle wait, so the amp sleeps too
+    threading.Thread(target=aec_reference.park_output, args=(log, "asleep"), daemon=True).start()
 
 
 def wake_up(reason: str = ""):
@@ -2330,6 +2358,7 @@ def pause_playback():
 
 def resume_playback():
     """Resume a paused mpv player."""
+    _output_needed()
     _player.cmd_queue.put(('resume',))
 
 
@@ -3398,6 +3427,7 @@ def start(peers=None):
     audio_cfg = config["audio"]
     apply_audio_settings(config)
     apply_training_settings(config)
+    aec_reference.start_watcher(is_asleep, _output_busy, log=log)
     input_dev_info = _get_audio_device_index(_input_name or audio_cfg["input_device"])
     output_dev_info = _get_audio_device_index(audio_cfg["output_device"])
     for kind, info in (("input", input_dev_info), ("output", output_dev_info)):
