@@ -213,14 +213,15 @@
   #bench-rec.on { border-color: #f66; color: #f66; }
   #bench-status { color: #555; font-size: 0.8em; }
   .bench-note { color: #444; font-size: 0.75em; line-height: 1.5; margin-bottom: 8px; }
-  .bench-pick { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; }
+  .bench-pick { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
   .bench-pick > span { color: #555; font-size: 0.75em; width: 6.5em; flex-shrink: 0; }
-  .bench-pick > div { display: flex; flex-wrap: wrap; gap: 4px; }
-  .bench-pick button { background: none; border: 1px solid #2a2a2a; color: #555; padding: 3px 8px; cursor: pointer; font-family: 'Cousine', monospace; font-size: 0.75em; }
-  .bench-pick button.on { border-color: #7af; color: #7af; }
+  .bench-pick > div { flex: 1; min-width: 0; font-size: 0.85em; }
   #bench-results { margin: 8px 0 4px; }
   .bench-card { border: 1px solid #222; padding: 8px 12px; margin-bottom: 8px; font-size: 0.8em; }
-  .bench-head { color: #888; margin-bottom: 6px; }
+  .bench-head { display: flex; align-items: center; gap: 8px; color: #888; margin-bottom: 6px; }
+  .bench-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bench-head button { background: none; border: none; color: #444; cursor: pointer; font-family: 'Cousine', monospace; font-size: 1em; padding: 0 2px; }
+  .bench-head button:hover { color: #f66; }
   .bench-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 3px 0; border-top: 1px solid #1a1a1a; }
   .bench-name { color: #aaa; min-width: 12em; }
   .bench-num { color: #555; }
@@ -1363,7 +1364,12 @@ async function loadRecordings() {
 // bench: time the wake word and transcribe models on a recorded clip
 const BENCH_PICKS_KEY = 'bench-picks';
 let benchInfo = null;
-let benchPicks = JSON.parse(localStorage.getItem(BENCH_PICKS_KEY) || 'null');  // {wake: [], engines: []}
+// one of each per run: {wake: model path or '', engine: engine id or ''}. '' leaves that half out
+let benchPicks = JSON.parse(localStorage.getItem(BENCH_PICKS_KEY) || 'null');
+if (benchPicks && Array.isArray(benchPicks.wake)) {
+  // saved by the earlier pick-several buttons
+  benchPicks = { wake: benchPicks.wake[0] || '', engine: (benchPicks.engines || [])[0] || '' };
+}
 let benchPoll = null;
 
 async function loadBench() {
@@ -1375,32 +1381,27 @@ async function loadBench() {
     document.getElementById('bench-status').textContent = `bench unavailable: ${e.message}`;
     return;
   }
-  if (!benchPicks) benchPicks = { wake: benchInfo.wake_models.slice(0, 1).map(m => m.path), engines: ['loaded'] };
-  renderBenchPicks('bench-wake', benchInfo.wake_models.map(m => ({ id: m.path, label: m.label })), 'wake');
-  renderBenchPicks('bench-engines', benchInfo.engines, 'engines');
+  if (!benchPicks) benchPicks = { wake: benchInfo.wake_models[0]?.path || '', engine: benchInfo.engines[0]?.id || '' };
+  renderBenchSelect('bench-wake', benchInfo.wake_models.map(m => ({ id: m.path, label: m.label })), 'wake');
+  renderBenchSelect('bench-engines', benchInfo.engines, 'engine');
   renderBenchRecording(benchInfo.recording, benchInfo.seconds);
   if (benchInfo.recording && !benchPoll) benchPoll = setInterval(pollBenchRecording, 500);
 }
 
-function renderBenchPicks(containerId, items, key) {
+function renderBenchSelect(containerId, items, key) {
   const el = document.getElementById(containerId);
-  el.replaceChildren();
-  if (!items.length) {
-    el.innerHTML = '<span class="bench-miss" style="font-size:0.75em">none found</span>';
-    return;
+  const sel = document.createElement('select');
+  for (const item of [{ id: '', label: '(none)' }, ...items]) {
+    sel.appendChild(Object.assign(document.createElement('option'), { value: item.id, textContent: item.label }));
   }
-  for (const item of items) {
-    const btn = document.createElement('button');
-    btn.textContent = item.label;
-    btn.classList.toggle('on', benchPicks[key].includes(item.id));
-    btn.onclick = () => {
-      const picked = benchPicks[key];
-      benchPicks[key] = picked.includes(item.id) ? picked.filter(p => p !== item.id) : [...picked, item.id];
-      btn.classList.toggle('on', benchPicks[key].includes(item.id));
-      localStorage.setItem(BENCH_PICKS_KEY, JSON.stringify(benchPicks));
-    };
-    el.appendChild(btn);
-  }
+  // a pick that has since gone (a model deleted, a worker offline) falls back to none
+  sel.value = items.some(i => i.id === benchPicks[key]) ? benchPicks[key] : '';
+  benchPicks[key] = sel.value;
+  sel.onchange = () => {
+    benchPicks[key] = sel.value;
+    localStorage.setItem(BENCH_PICKS_KEY, JSON.stringify(benchPicks));
+  };
+  el.replaceChildren(sel);
 }
 
 function renderBenchRecording(recording, seconds) {
@@ -1461,7 +1462,7 @@ function showBenchClips() {
 }
 
 async function runBench(kind, name, btn) {
-  if (!benchPicks || (!benchPicks.wake.length && !benchPicks.engines.length)) {
+  if (!benchPicks || (!benchPicks.wake && !benchPicks.engine)) {
     alert('pick a wake model or a transcribe engine under bench first');
     return;
   }
@@ -1471,7 +1472,8 @@ async function runBench(kind, name, btn) {
   try {
     const res = await fetch('/bench/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, name, wake_models: benchPicks.wake, engines: benchPicks.engines })
+      body: JSON.stringify({ kind, name, wake_models: benchPicks.wake ? [benchPicks.wake] : [],
+                             engines: benchPicks.engine ? [benchPicks.engine] : [] })
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || res.status);
@@ -1519,7 +1521,13 @@ function renderBenchResult(d) {
   card.className = 'bench-card';
   const head = document.createElement('div');
   head.className = 'bench-head';
-  head.textContent = `${d.kind}/${d.name} · ${d.seconds}s · ${new Date().toLocaleTimeString()}`;
+  const title = document.createElement('span');
+  title.textContent = `${d.kind}/${d.name} · ${d.seconds}s · ${new Date().toLocaleTimeString()}`;
+  const remove = document.createElement('button');
+  remove.textContent = '✕';
+  remove.title = 'remove from the list';
+  remove.onclick = () => card.remove();
+  head.append(title, remove);
   card.appendChild(head);
   const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 

@@ -21,6 +21,7 @@ import uvicorn
 import os
 import urllib.request
 import urllib.error
+import urllib.parse
 
 # litellm fetches its model registry from github on import unless told otherwise — a network round
 # trip on every start, and a hang on a box with no route out. the bundled copy is what we want
@@ -514,6 +515,7 @@ class _Player:
         self.active: bool = False
         self.current_url: str | None = None
         self.mpv: mpv.MPV | None = None  # the playing instance, read for now_playing — only the loop writes it
+        self.watch = None  # the _PlaybackWatch of what is playing: its title is the one to show
 
 
 class _Timers:
@@ -2026,6 +2028,7 @@ def _player_loop():
             player = None
             _player.mpv = None
             _player.current_url = None
+            _player.watch = None
         if cleanup_dir is not None:
             try:
                 import shutil
@@ -2079,6 +2082,7 @@ def _player_loop():
                     player.playlist_append(queued)
                 _player.mpv = player
                 _player.current_url = original_url
+                _player.watch = watch
                 _player.active = True
 
             elif cmd == 'play_file':
@@ -2725,13 +2729,37 @@ def now_playing() -> str:
     return json.dumps(info) if info else "nothing is playing"
 
 
+def _looks_like_url_junk(title: str) -> bool:
+    """mpv falls back to the end of the url for a stream with no title of its own: for a resolved
+    youtube stream that is a page of query string (mime=audio%2Fmp4&rqh=1&...)."""
+    return (title.startswith(("http://", "https://")) or ("=" in title and "&" in title)
+            or len(title) > 150 or ("/" in title and " " not in title))
+
+
+def _stream_title(player) -> str:
+    """The name to show for a stream: the title it was asked for or yt-dlp found, else mpv's own
+    (an internet radio's icy title, say) when that reads as a name, else just the site."""
+    watch = _player.watch
+    if watch is not None and watch.title:
+        return watch.title
+    title = (player.media_title or "").strip()
+    if title and not _looks_like_url_junk(title):
+        return title
+    url = _player.current_url or player.path or ""
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except ValueError:
+        host = ""
+    return host.removeprefix("www.") or "stream"
+
+
 def now_playing_info() -> dict | None:
     """now_playing() as a dict, for the web ui. None when nothing is playing."""
     player = _player.mpv
     if player is None or not _player.active:
         return None
     path = player.path
-    info = (_library.describe(os.path.normpath(path)) if _library and path else None) or {"title": player.media_title}
+    info = (_library.describe(os.path.normpath(path)) if _library and path else None) or {"title": _stream_title(player)}
     info.pop("id", None)
     position, duration = player.time_pos, player.duration
     count, index = player.playlist_count, player.playlist_pos
